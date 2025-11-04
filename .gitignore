@@ -24,6 +24,8 @@ tmp/
 !Exercise 1/best_model.pth
 checkpoints/
 "Exercise 1/data/"
+Exercise 1/data/cifar-10-python.tar.gz
+
 
 # Datasets
 data/
