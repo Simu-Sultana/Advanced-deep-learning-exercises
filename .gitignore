@@ -1,0 +1,39 @@
+# Python cache & environments
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+.env
+.venv
+env/
+venv/
+.ipynb_checkpoints/
+
+# Logs and outputs
+*.log
+logs/
+runs/
+outputs/
+results/
+tmp/
+
+# Model checkpoints
+*.pth
+*.pt
+!Exercise 1/best_model.pth
+checkpoints/
+"Exercise 1/data/"
+Exercise 1/data/cifar-10-python.tar.gz
+
+
+# Datasets
+data/
+datasets/
+*.zip
+*.tar
+*.tar.gz
+
+# IDE/editor configs
+.vscode/
+.idea/
