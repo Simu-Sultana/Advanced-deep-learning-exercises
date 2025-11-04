@@ -155,11 +155,11 @@ def run(args):
     elif args.optimizer.lower() == "adam":
         optimizer = optim.Adam(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
 
-    scheduler = None
-    if args.scheduler.lower() == "cosine":
+    scheduler = None # Schedulers adjust the LR dynamically during training to improve convergence.
+    if args.scheduler.lower() == "cosine": # Gradually reduces the learning rate following a cosine curve.
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.epochs)
-    elif args.scheduler.lower() == "step":
-        scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=20, gamma=0.1)
+    elif args.scheduler.lower() == "step": # Decreases the LR by a constant factor gamma (γ) every step_size epochs.
+        scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=20, gamma=0.1) # step_size → Number of epochs before LR decay, gamma → Multiplicative factor (e.g., 0.1 means LR drops by 10×).
 
     best_val_acc = 0.0
 
