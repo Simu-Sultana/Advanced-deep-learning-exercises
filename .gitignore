@@ -23,7 +23,7 @@ tmp/
 *.pt
 !Exercise 1/best_model.pth
 checkpoints/
-Exercise 1/data/
+"Exercise 1/data/"
 
 # Datasets
 data/
