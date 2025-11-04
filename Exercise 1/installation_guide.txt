@@ -1,0 +1,7 @@
+pip install torch torchvision
+pip install einops
+
+Example: python ex1_main.py --momentum 0.8
+To train and save model: python ex1_main.py --save-model
+
+To test: python ex1_main.py --test

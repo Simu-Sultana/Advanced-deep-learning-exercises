@@ -2,10 +2,13 @@ import argparse
 import torch
 from torch import nn
 from torchvision import datasets, transforms, models
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Subset
 from torch import optim
 
 from my_models import ViT, CrossViT   # rename the skeleton file for your implementation / comment before testing for ResNet
+
+import warnings
+warnings.filterwarnings("ignore", category=UserWarning, module="torchvision.models._utils")
 
 
 def parse_args():
@@ -24,6 +27,8 @@ def parse_args():
     parser.add_argument('--optimizer', type=str, default='SGD', help='optimizer to use: SGD or Adam')
     parser.add_argument('--weight-decay', type=float, default=0.0, help='weight decay for optimizer')
     parser.add_argument('--scheduler', type=str, default='none', help='learning rate scheduler: none, step, cosine')
+
+    parser.add_argument('--test', action='store_true', default=False, help='run in test mode')
     return parser.parse_args()
 
 def train(model, trainloader, optimizer, criterion, device, epoch):
@@ -57,7 +62,7 @@ def test(model, device, test_loader, criterion, set="Test"):
     test_loss /= len(test_loader.dataset)
     accuracy = 100. * correct / len(test_loader.dataset)
 
-    print('\n{} set: Average loss: {:.4f}, Accuracy: {}/{} ({:.0f}%)\n'.format(
+    print('{} set: Average loss: {:.4f}, Accuracy: {}/{} ({:.0f}%)'.format(
         set, test_loss, correct, len(test_loader.dataset),
         accuracy))
     return accuracy
@@ -74,8 +79,8 @@ def run(args):
     train_transform = transforms.Compose([
         transforms.RandomCrop(32, padding=4),
         transforms.RandomHorizontalFlip(),
-        transforms.ColorJitter(brightness=0.3, contrast=0.3, saturation=0.3, hue=0.1),
-        transforms.RandomRotation(15), #added these to add variation in data and help later in ViT
+        transforms.ColorJitter(brightness=0.3, contrast=0.3, saturation=0.3, hue=0.1), # This means pixel values are multiplied by a random factor in the range [1 − 0.3, 1 + 0.3] = [0.7, 1.3].
+        transforms.RandomRotation(15), #added these to add variation in data and help later in ViT, This randomly rotates the image by an angle sampled uniformly from −15° to +15°.
         transforms.ToTensor(),
         # transforms.Normalize(mean = (0.4914, 0.4822, 0.4465), std = (0.2023, 0.1994, 0.2010)),
         # CIFAR-10 standard normalization values
@@ -89,8 +94,6 @@ def run(args):
         transforms.Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225))
     ])
 
-    data_path = r"C:\Users\sroy\Documents\Study Materials\0. ADL\Exercise 1\data"
-
     # TODO: adjust folder
     # dataset = datasets.CIFAR10(data_path, download=True, train=True, transform=train_transform)
     # trainset, valset = torch.utils.data.random_split(dataset, [int(len(dataset)*0.9), len(dataset)-int(len(dataset)*0.9)])
@@ -98,26 +101,26 @@ def run(args):
     # valloader = DataLoader(valset, batch_size=64, shuffle=False)
 
     # Full training dataset (with augmentation)
-    full_train_dataset = datasets.CIFAR10(root=data_path, train=True, download=True, transform=train_transform)
+    full_dataset = datasets.CIFAR10('./data/train', download=True, train=True)
 
-    # Split indices for train and validation
-    train_size = int(0.9 * len(full_train_dataset))
-    val_size = len(full_train_dataset) - train_size
+    # Split indices
+    train_size = int(0.9 * len(full_dataset))
+    val_size = len(full_dataset) - train_size
+    train_indices, val_indices = torch.utils.data.random_split(range(len(full_dataset)), [train_size, val_size])
 
-    train_dataset, _ = torch.utils.data.random_split(full_train_dataset, [train_size, val_size])
+    # Create subsets with different transforms
+    trainset = Subset(datasets.CIFAR10('./data/train', train=True, transform=train_transform), train_indices.indices)
+    valset   = Subset(datasets.CIFAR10('./data/train', train=True, transform=test_transform), val_indices.indices)
 
-    # Create separate dataset for validation (no augmentation)
-    full_val_dataset = datasets.CIFAR10(root=data_path, train=True, download=False, transform=test_transform)
-    _, val_dataset = torch.utils.data.random_split(full_val_dataset, [train_size, val_size])
+    # DataLoaders
+    trainloader = DataLoader(trainset, batch_size=64, shuffle=True)
+    valloader   = DataLoader(valset, batch_size=64, shuffle=False)
 
-    # --- DataLoaders ---
-    trainloader = DataLoader(train_dataset, batch_size=64, shuffle=True)
-    valloader = DataLoader(val_dataset, batch_size=64, shuffle=False)
 
     # Download and load the test data
     # TODO: adjust folder
-    testset = datasets.CIFAR10(data_path, download=True, train=False, transform=test_transform)
-    testloader = DataLoader(testset, batch_size=64, shuffle=True)
+    testset = datasets.CIFAR10('./data/test', download=True, train=False, transform=test_transform)
+    testloader = DataLoader(testset, batch_size=64, shuffle=False) # convert shuffle to False for consistent results
 
     # Build a feed-forward network
     print(f"Using {args.model}")
@@ -160,23 +163,36 @@ def run(args):
 
     best_val_acc = 0.0
 
-    for epoch in range(1, args.epochs + 1):
-        train(model, trainloader, optimizer, criterion, device, epoch)
-        val_acc = test(model, device, valloader, criterion, set="Validation")
+    if args.test:
+        print(">>>" + "-"*50)
+        print("Running in test mode...")
+        model.load_state_dict(torch.load("best_model.pth"))
+        test(model, device, testloader, criterion)
+        print("-"*50 + "<<<")
+        return
 
-        if val_acc > best_val_acc:
-            best_val_acc = val_acc
-            torch.save(model.state_dict(), "best_model.pth")
-            print(f"✅ Saved new best model with val acc: {val_acc:.2f}%")
+    else:
+        print(">>>" + "-"*50)
+        print("Running in training mode...")
+        print(f"Training samples: {len(trainset)}, Validation samples: {len(valset)}")
+        for epoch in range(1, args.epochs + 1):
+            train(model, trainloader, optimizer, criterion, device, epoch)
+            val_acc = test(model, device, valloader, criterion, set="Validation")
 
-        if scheduler is not None:
-            scheduler.step()
+            if val_acc > best_val_acc:
+                best_val_acc = val_acc
+                torch.save(model.state_dict(), "best_model.pth")
+                print(f"Saved new best model with val acc: {val_acc:.2f}%")
 
-    print(f"\nTraining complete. Best Validation Accuracy: {best_val_acc:.2f}%")
+            if scheduler is not None:
+                scheduler.step()
 
-    #Load the best model before testing
-    model.load_state_dict(torch.load("best_model.pth"))
-    test(model, device, testloader, criterion)
+        print(f"\nTraining complete. Best Validation Accuracy: {best_val_acc:.2f}%")
+
+        #Load the best model before testing
+        model.load_state_dict(torch.load("best_model.pth"))
+        test(model, device, testloader, criterion)
+        print("-"*50 + "<<<")
 
 if __name__ == '__main__':
     args = parse_args()

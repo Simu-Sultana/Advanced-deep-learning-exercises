@@ -1,39 +1,14 @@
-# Python cache & environments
-__pycache__/
-*.pyc
-*.pyo
-*.pyd
-*.egg-info/
-.env
-.venv
-env/
-venv/
-.ipynb_checkpoints/
+# Ignore everything
+*
 
-# Logs and outputs
-*.log
-logs/
-runs/
-outputs/
-results/
-tmp/
-
-# Model checkpoints
-*.pth
-*.pt
-!Exercise 1/best_model.pth
-checkpoints/
-"Exercise 1/data/"
-Exercise 1/data/cifar-10-python.tar.gz
-
-
-# Datasets
-data/
-datasets/
-*.zip
-*.tar
-*.tar.gz
-
-# IDE/editor configs
-.vscode/
-.idea/
+# But not these files
+!.gitignore
+!Exercise\ 1/
+!Exercise\ 1/ex1_main.py
+!Exercise\ 1/my_models.py
+!Exercise\ 1/README.md
+!Exercise\ 1/exercise-01.pdf
+!Exercise\ 1/*.pt
+!Exercise\ 1/*.pth
+!Exercise\ 1/installation_guide.txt
+!Exercise\ 1/Exercise1_Notes.ipynb

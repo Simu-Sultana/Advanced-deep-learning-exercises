@@ -77,7 +77,7 @@ class Transformer(nn.Module):
     def __init__(self, dim, depth, heads, dim_head, mlp_dim, dropout = 0.):
         super().__init__()
         self.layers = nn.ModuleList([])
-        for _ in range(depth):
+        for _ in range(depth): # number of encoders
             self.layers.append(nn.ModuleList([
                 PreNorm(dim, Attention(dim, heads = heads, dim_head = dim_head, dropout = dropout)),
                 PreNorm(dim, FeedForward(dim, mlp_dim, dropout = dropout))
@@ -85,8 +85,8 @@ class Transformer(nn.Module):
 
     def forward(self, x):
         for attn, ff in self.layers:
-            x = attn(x) + x
-            x = ff(x) + x
+            x = attn(x) + x # ← Attention called here (with residual connection)
+            x = ff(x) + x # ← FeedForward called here (with residual connection)
         return x
 
 # CrossViT
@@ -207,7 +207,7 @@ class ImageEmbedder(nn.Module):
 
 
 # normal ViT
-class ViT(nn.Module):
+class ViT(nn.Module): # dim_head = the dimensionality of each individual attention head in the multi-head attention mechanism.
     def __init__(self, *, image_size, patch_size, num_classes, dim, depth, heads, mlp_dim, pool = 'cls', channels = 3, dim_head = 64, dropout = 0., emb_dropout = 0.):
         super().__init__()
         image_height, image_width = pair(image_size)
@@ -215,44 +215,45 @@ class ViT(nn.Module):
 
         assert image_height % patch_height == 0 and image_width % patch_width == 0, 'Image dimensions must be divisible by the patch size.'
 
-        num_patches = (image_height // patch_height) * (image_width // patch_width)
-        patch_dim = channels * patch_height * patch_width
-        assert pool in {'cls', 'mean'}, 'pool type must be either cls (cls token) or mean (mean pooling)'
+        num_patches = (image_height // patch_height) * (image_width // patch_width) # Number of patches = (H / P) * (W / P)
+        patch_dim = channels * patch_height * patch_width # Dimension of flattened each patch = C * P_H * P_W
+        assert pool in {'cls', 'mean'}, 'pool type must be either cls (cls token) or mean (mean pooling)'  # how to aggregate sequence tokens for classification.
 
         # initialize patch embedding
-        self.to_patch_embedding = nn.Sequential(
-            Rearrange('b c (h p1) (w p2) -> b (h w) (p1 p2 c)', p1 = patch_height, p2 = patch_width),
-            nn.LayerNorm(patch_dim),
-            nn.Linear(patch_dim, dim),
+        # patch_dim is the number of raw pixel values in a single flattened patch, patch_dim = 3 * 8 * 8 = 192
+        self.to_patch_embedding = nn.Sequential( # (h w) represents the total number of patches per image.
+            Rearrange('b c (h p1) (w p2) -> b (h w) (p1 p2 c)', p1 = patch_height, p2 = patch_width), # b = batch size, c = channels, h = number of patches along height, w = number of patches along width, p1 = patch height, p2 = patch width; output shape = (batch_size, num_patches, patch_dim)
+            nn.LayerNorm(patch_dim), # Normalizes each patch vector of length 192 independently to have: mean ≈ 0, variance ≈ 1, This stabilizes training and prevents scale differences across patches.
+            nn.Linear(patch_dim, dim), # Linear projection from patch_dim (192) to dim (64), Each patch is now represented as a 64-dimensional embedding vector.
             nn.LayerNorm(dim),
-        )
+        ) # Output shape = (batch_size, num_patches, dim), uses a fully connected layer to map each patch to a dim-dimensional embedding.
 
-        self.pos_embedding = nn.Parameter(torch.randn(1, num_patches + 1, dim))
-        self.cls_token = nn.Parameter(torch.randn(1, 1, dim))
-        self.dropout = nn.Dropout(emb_dropout)
+        self.pos_embedding = nn.Parameter(torch.randn(1, num_patches + 1, dim)) # +1 is for the class token, Registers itself as a learnable parameter inside your model, (1, 17, 64)
+        self.cls_token = nn.Parameter(torch.randn(1, 1, dim)) # (1, 1, 64), A unique token that serves as a summary representation for classification.
+        self.dropout = nn.Dropout(emb_dropout) # Randomly sets some embedding values to zero during training (with probability emb_dropout, e.g., 0.1)
 
         # create transformer blocks
-        self.transformer = Transformer(dim, depth, heads, dim_head, mlp_dim, dropout)
+        self.transformer = Transformer(dim, depth, heads, dim_head, mlp_dim, dropout) #  calls the Transformer class
 
         self.pool = pool
-        self.to_latent = nn.Identity()
+        self.to_latent = nn.Identity() # just passes the selected vector through unchanged
 
         # create mlp head (layer norm + linear layer)
         self.mlp_head = nn.Sequential(
-            nn.LayerNorm(dim),
-            nn.Linear(dim, num_classes)
+            nn.LayerNorm(dim), # represents the class token
+            nn.Linear(dim, num_classes) # Passes it through a fully connected layer to predict the final class.
         )
 
     def forward(self, img):
         # patch embedding
-        x = self.to_patch_embedding(img)
-        b, n, _ = x.shape
+        x = self.to_patch_embedding(img) # (1, 16, 64)
+        b, n, _ = x.shape # batch size, number of patches,
 
         # concat class token
-        cls_tokens = repeat(self.cls_token, '1 1 d -> b 1 d', b = b)
-        x = torch.cat((cls_tokens, x), dim=1)
+        cls_tokens = repeat(self.cls_token, '1 1 d -> b 1 d', b = b) # Repeats for each batch, adds cls token as the first row
+        x = torch.cat((cls_tokens, x), dim=1) # x shape = [1, 17, 64]
         # add positional embedding
-        x += self.pos_embedding[:, :(n + 1)]
+        x += self.pos_embedding[:, :(n + 1)] # self.pos_embedding[:, 0 : 17, :], elementwise addition
         # apply dropout
         x = self.dropout(x)
 
@@ -261,7 +262,7 @@ class ViT(nn.Module):
 
         # decide if x is the mean of the embedding 
         # or the class token
-        x = x.mean(dim = 1) if self.pool == 'mean' else x[:, 0]
+        x = x.mean(dim = 1) if self.pool == 'mean' else x[:, 0] # class token for all batches
 
         # transfer via an identity layer the cls tokens or the mean
         # to a latent space, which can then be used as input
@@ -342,7 +343,13 @@ class CrossViT(nn.Module):
 
 if __name__ == "__main__":
     x = torch.randn(16, 3, 32, 32)
-    vit = ViT(image_size = 32, patch_size = 8, num_classes = 10, dim = 64, depth = 2, heads = 8, mlp_dim = 128, dropout = 0.1, emb_dropout = 0.1)
+    # dim = embedding dimension
+    # depth = number of transformer encoder blocks
+    # heads = number of attention heads, The model splits the embedding (dim=64) into 8 heads → each head works with 8-dimensional subspaces (64 / 8 = 8).
+    # mlp_dim = dimension of the hidden layer in the feed-forward network, After self-attention, the embedding passes through a 2-layer MLP: 64→128→64
+    # dropout = dropout rate
+    # emb_dropout = dropout rate for the embedding layer, The dropout rate applied to patch + position embeddings before entering the Transformer.
+    vit = ViT(image_size = 32, patch_size = 8, num_classes = 10, dim = 64, depth = 2, heads = 8, mlp_dim = 128, dropout = 0.1, emb_dropout = 0.1) # number of patches = (32/8)*(32/8) = 16
     cvit = CrossViT(image_size = 32, num_classes = 10, sm_dim = 64, lg_dim = 128, sm_patch_size = 8,
                     sm_enc_depth = 2, sm_enc_heads = 8, sm_enc_mlp_dim = 128, sm_enc_dim_head = 64,
                     lg_patch_size = 16, lg_enc_depth = 2, lg_enc_heads = 8, lg_enc_mlp_dim = 128,
@@ -350,3 +357,8 @@ if __name__ == "__main__":
                     depth = 3, dropout = 0.1, emb_dropout = 0.1)
     print(vit(x).shape)
     print(cvit(x).shape)
+
+'''
+Input X (batch, tokens, 64)
+
+'''
