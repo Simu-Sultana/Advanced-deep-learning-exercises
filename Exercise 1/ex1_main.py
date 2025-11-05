@@ -125,7 +125,7 @@ def run(args):
     # Build a feed-forward network
     print(f"Using {args.model}")
     if args.model == "r18":
-        model = models.resnet18(pretrained=False)
+        model = models.resnet18(pretrained=False) # model = models.resnet18(weights=None)
     elif args.model == "vit":
         model = ViT(image_size = 32, patch_size = 8, num_classes = 10, dim = 64,
                     depth = 2, heads = 8, mlp_dim = 128, dropout = 0.1,
@@ -151,22 +151,24 @@ def run(args):
     # optimizer = optim.SGD(model.parameters(), lr=args.lr, momentum=args.momentum)
 
     if args.optimizer.lower() == "sgd":
-        optimizer = optim.SGD(model.parameters(), lr=args.lr, momentum=args.momentum, weight_decay=args.weight_decay)
+        optimizer = optim.SGD(model.parameters(), lr=args.lr, momentum=args.momentum, weight_decay=args.weight_decay) # weight_decay adds L2 regularization to the loss function to prevent overfitting, Weight decay adds a penalty to large model weights
     elif args.optimizer.lower() == "adam":
         optimizer = optim.Adam(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    elif args.optimizer.lower() == "adamw": # AdamW decouples weight decay from the gradient update, leading to better generalization performance.
+        optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
 
     scheduler = None # Schedulers adjust the LR dynamically during training to improve convergence.
     if args.scheduler.lower() == "cosine": # Gradually reduces the learning rate following a cosine curve.
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.epochs)
     elif args.scheduler.lower() == "step": # Decreases the LR by a constant factor gamma (γ) every step_size epochs.
         scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=20, gamma=0.1) # step_size → Number of epochs before LR decay, gamma → Multiplicative factor (e.g., 0.1 means LR drops by 10×).
-
+    
     best_val_acc = 0.0
 
     if args.test:
         print(">>>" + "-"*50)
         print("Running in test mode...")
-        model.load_state_dict(torch.load("best_model.pth"))
+        model.load_state_dict(torch.load(f"best_model_{args.model}.pth"))
         test(model, device, testloader, criterion)
         print("-"*50 + "<<<")
         return
@@ -174,6 +176,7 @@ def run(args):
     else:
         print(">>>" + "-"*50)
         print("Running in training mode...")
+        print(f'Parameters: {args}')
         print(f"Training samples: {len(trainset)}, Validation samples: {len(valset)}")
         for epoch in range(1, args.epochs + 1):
             train(model, trainloader, optimizer, criterion, device, epoch)
@@ -181,7 +184,7 @@ def run(args):
 
             if val_acc > best_val_acc:
                 best_val_acc = val_acc
-                torch.save(model.state_dict(), "best_model.pth")
+                torch.save(model.state_dict(), f"best_model_{args.model}.pth")
                 print(f"Saved new best model with val acc: {val_acc:.2f}%")
 
             if scheduler is not None:
@@ -190,7 +193,7 @@ def run(args):
         print(f"\nTraining complete. Best Validation Accuracy: {best_val_acc:.2f}%")
 
         #Load the best model before testing
-        model.load_state_dict(torch.load("best_model.pth"))
+        model.load_state_dict(torch.load(f"best_model_{args.model}.pth"))
         test(model, device, testloader, criterion)
         print("-"*50 + "<<<")
 

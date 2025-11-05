@@ -5,6 +5,8 @@ import torch.nn.functional as F
 from einops import rearrange, repeat
 from einops.layers.torch import Rearrange
 
+import math
+
 # ViT
 def pair(t):
     return t if isinstance(t, tuple) else (t, t)
@@ -43,15 +45,28 @@ class Attention(nn.Module):
         super().__init__()
         # set heads and scale (=sqrt(dim_head))
         # TODO
+        self.heads = heads
+        self.scale =  1 / math.sqrt(dim_head) # or dim_head ** -0.5
         # we need softmax layer and dropout
         # TODO
+        self.softmax = nn.Softmax(dim = -1) # along the last dimension, which usually will be rows of the attention score matrix - along query vector and across all key vectors
+        self.dropout = nn.Dropout(dropout) # dropout randomly sets some attention weights to zero during training (with probability dropout, e.g., 0.1)
         # as well as the q linear layer
         # TODO
+        self.q = nn.Linear(dim, dim_head * heads, bias = False) # Linear (fully connected) transformation that produces the query vectors
         # and the k/v linear layer (can be realized as one single linear layer
         # or as two individual ones)
         # TODO
+        self.k = nn.Linear(dim, dim_head * self.heads, bias = False)
+        self.v = nn.Linear(dim, dim_head * self.heads, bias = False)
         # and the output linear layer followed by dropout
         # TODO
+        self.out = nn.Linear(dim_head * heads, dim) # Linear layer that combines the outputs from all attention heads back into the original embedding dimension
+        # self.dropout = nn.Dropout(dropout), no need to redefine
+        # self.out = nn.Sequential(
+        #         nn.Linear(dim_head*self.heads, dim),
+        #         nn.Dropout(dropout)
+        # )
 
     def forward(self, x, context = None, kv_include_self = False):
         # now compute the attention/cross-attention
@@ -59,17 +74,37 @@ class Attention(nn.Module):
         # don't forget the dropout after the attention 
         # and before the multiplication w. 'v'
         # the output should be in the shape 'b n (h d)'
-        b, n, _, h = *x.shape, self.heads
-        if context is None:
-            context = x
+        b, n, _, h = *x.shape, self.heads # batch size, number of tokens, embedding dimension, number of heads
+        if context is None: # If context is provided, it’s cross-attention (Q from x, K and V from context).
+            context = x # If context=None, this is self-attention (Q, K, and V all from x).
 
         if kv_include_self:
             # cross attention requires CLS token includes itself as key / value
             context = torch.cat((x, context), dim = 1) 
         
-        # TODO: attention 
+        # TODO: attention
+        # Compute queries, keys, and values from input x and context depending on whether it's self-attention or cross-attention
+        q = self.q(x) 
+        k = self.k(context)
+        v = self.v(context)
 
-        return out 
+        # compute attention head by head in parallel, for that we need to reshape q, k, v appropriately; so that each head operates independently.
+        # .view(), you're just reorganizing the same elements into a new shape.
+        q = q.view(b, n, h, -1).transpose(1, 2)  # (b, h, n, dim_head)
+        k = k.view(b, context.size(1), h, -1).transpose(1, 2) # (b, h, context_len, dim_head)
+        v = v.view(b, context.size(1), h, -1).transpose(1, 2) # (b, h, context_len, dim_head)
+
+        # compute scaled dot-product attention
+        attn_scores = (q @ k.transpose(-2, -1)) * self.scale
+        attn_weights = self.softmax(attn_scores)
+        attn_weights = self.dropout(attn_weights) #  apply dropout to attention weights
+
+        out = (attn_weights @ v)  # (b, h, n, dim_head)
+        out = out.view(b,n,-1)  # (b, n, h * dim_head) # reshape back to (b, n, h * dim_head)
+        out = self.out(out)  # (b, n, dim)
+        out = self.dropout(out)  # apply dropout after output linear layer
+
+        return out
 
 
 # ViT & CrossViT
@@ -210,12 +245,12 @@ class ImageEmbedder(nn.Module):
 class ViT(nn.Module): # dim_head = the dimensionality of each individual attention head in the multi-head attention mechanism.
     def __init__(self, *, image_size, patch_size, num_classes, dim, depth, heads, mlp_dim, pool = 'cls', channels = 3, dim_head = 64, dropout = 0., emb_dropout = 0.):
         super().__init__()
-        image_height, image_width = pair(image_size)
-        patch_height, patch_width = pair(patch_size)
+        image_height, image_width = pair(image_size) # 32,32
+        patch_height, patch_width = pair(patch_size) # 8,8
 
         assert image_height % patch_height == 0 and image_width % patch_width == 0, 'Image dimensions must be divisible by the patch size.'
 
-        num_patches = (image_height // patch_height) * (image_width // patch_width) # Number of patches = (H / P) * (W / P)
+        num_patches = (image_height // patch_height) * (image_width // patch_width) # Number of patches = (H / P) * (W / P) # 32/8 * 32/8 = 16
         patch_dim = channels * patch_height * patch_width # Dimension of flattened each patch = C * P_H * P_W
         assert pool in {'cls', 'mean'}, 'pool type must be either cls (cls token) or mean (mean pooling)'  # how to aggregate sequence tokens for classification.
 
@@ -337,7 +372,8 @@ class CrossViT(nn.Module):
 
         # call the mlp heads w. the class tokens 
         # TODO
-        
+        sm_logits = 0
+        lg_logits = 0
         return sm_logits + lg_logits
 
 
