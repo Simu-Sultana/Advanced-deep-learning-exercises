@@ -46,25 +46,26 @@ class Attention(nn.Module):
         # set heads and scale (=sqrt(dim_head))
         # TODO
         self.heads = heads
-        self.scale =  1 / math.sqrt(dim_head) # or dim_head ** -0.5
+        self.scale =  dim_head ** -0.5 # or 1 / math.sqrt(dim_head)
         # we need softmax layer and dropout
         # TODO
         self.softmax = nn.Softmax(dim = -1) # along the last dimension, which usually will be rows of the attention score matrix - along query vector and across all key vectors
         self.dropout = nn.Dropout(dropout) # dropout randomly sets some attention weights to zero during training (with probability dropout, e.g., 0.1)
         # as well as the q linear layer
         # TODO
-        self.q = nn.Linear(dim, dim_head * heads, bias = False) # Linear (fully connected) transformation that produces the query vectors
+        total_head_dim = dim_head * heads
+        self.q = nn.Linear(dim, total_head_dim, bias = False) # Linear (fully connected) transformation that produces the query vectors
         # and the k/v linear layer (can be realized as one single linear layer
         # or as two individual ones)
         # TODO
-        self.k = nn.Linear(dim, dim_head * self.heads, bias = False)
-        self.v = nn.Linear(dim, dim_head * self.heads, bias = False)
+        self.k = nn.Linear(dim, total_head_dim, bias = False)
+        self.v = nn.Linear(dim, total_head_dim, bias = False)
         # and the output linear layer followed by dropout
         # TODO
         # self.out = nn.Linear(dim_head * heads, dim) # Linear layer that combines the outputs from all attention heads back into the original embedding dimension
         # # self.dropout = nn.Dropout(dropout), no need to redefine
         self.out = nn.Sequential(
-                nn.Linear(dim_head*self.heads, dim),
+                nn.Linear(total_head_dim, dim),
                 nn.Dropout(dropout)
         )
 
@@ -90,18 +91,18 @@ class Attention(nn.Module):
 
         # compute attention head by head in parallel, for that we need to reshape q, k, v appropriately; so that each head operates independently.
         # .view(), you're just reorganizing the same elements into a new shape.
-        q = q.view(b, n, h, -1).transpose(1, 2)  # (b, h, n, dim_head)
-        k = k.view(b, context.size(1), h, -1).transpose(1, 2) # (b, h, context_len, dim_head)
-        v = v.view(b, context.size(1), h, -1).transpose(1, 2) # (b, h, context_len, dim_head)
+        q = rearrange(q, 'b n (h d) -> b h n d', h=h) # or q = q.view(b, n, h, -1).transpose(1, 2)  # (b, h, n, dim_head)
+        k = rearrange(k, 'b n (h d) -> b h n d', h=h) # or k = k.view(b, context.size(1), h, -1).transpose(1, 2) # (b, h, context_len, dim_head)
+        v = rearrange(v, 'b n (h d) -> b h n d', h=h) # or v = v.view(b, context.size(1), h, -1).transpose(1, 2) # (b, h, context_len, dim_head)
 
         # compute scaled dot-product attention
-        attn_scores = (q @ k.transpose(-2, -1)) * self.scale
+        attn_scores = einsum('b h i d, b h j d -> b h i j', q, k) * self.scale # or (q @ k.transpose(-2, -1)) * self.scale
         attn_weights = self.softmax(attn_scores)
         attn_weights = self.dropout(attn_weights) #  apply dropout to attention weights
 
-        out = (attn_weights @ v)  # (b, h, n, dim_head)
+        out = einsum('b h i j, b h j d -> b h i d', attn_weights, v) # or (attn_weights @ v)  # (b, h, n, dim_head)
         # out = out.view(b,n,-1)  # (b, n, h * dim_head) # reshape back to (b, n, h * dim_head)
-        out = out.transpose(1, 2).contiguous().view(b, n, -1)  # (b, n, h * dim_head) # You need to transpose back from (b, h, n, dim_head) to (b, n, h, dim_head) before reshaping to (b, n, h * dim_head).
+        out = rearrange(out, 'b h n d -> b n (h d)') # or out.transpose(1, 2).contiguous().view(b, n, -1)  # (b, n, h * dim_head) # You need to transpose back from (b, h, n, dim_head) to (b, n, h, dim_head) before reshaping to (b, n, h * dim_head).
         out = self.out(out)  # (b, n, dim) and apply output linear layer followed by dropout
 
         return out # output shape same as input x: (batch_size, num_tokens, dim), attention preserves the feature dimension(dim)
