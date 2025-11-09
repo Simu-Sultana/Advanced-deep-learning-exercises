@@ -113,14 +113,14 @@ def run(args):
     valset   = Subset(datasets.CIFAR10('./data/train', train=True, transform=test_transform), val_indices.indices)
 
     # DataLoaders
-    trainloader = DataLoader(trainset, batch_size=64, shuffle=True)
-    valloader   = DataLoader(valset, batch_size=64, shuffle=False)
+    trainloader = DataLoader(trainset, batch_size=args.batch_size, shuffle=True)
+    valloader   = DataLoader(valset, batch_size=args.batch_size, shuffle=False)
 
 
     # Download and load the test data
     # TODO: adjust folder
     testset = datasets.CIFAR10('./data/test', download=True, train=False, transform=test_transform)
-    testloader = DataLoader(testset, batch_size=64, shuffle=False) # convert shuffle to False for consistent results
+    testloader = DataLoader(testset, batch_size=args.batch_size, shuffle=False) # convert shuffle to False for consistent results
 
     # Build a feed-forward network
     print(f"Using {args.model}")
@@ -168,7 +168,7 @@ def run(args):
     if args.test:
         print(">>>" + "-"*50)
         print("Running in test mode...")
-        model.load_state_dict(torch.load(f"best_model_{args.model}-{args.epochs}.pth"))
+        model.load_state_dict(torch.load(f"best_model_{args.model}_{args.epochs}.pth"))
         test(model, device, testloader, criterion)
         print("-"*50 + "<<<")
         return
@@ -184,7 +184,7 @@ def run(args):
 
             if val_acc > best_val_acc:
                 best_val_acc = val_acc
-                torch.save(model.state_dict(), f"best_model_{args.model}-{args.epochs}.pth")
+                torch.save(model.state_dict(), f"best_model_{args.model}_{args.epochs}.pth")
                 print(f"Saved new best model with val acc: {val_acc:.2f}%")
 
             if scheduler is not None:
@@ -193,7 +193,7 @@ def run(args):
         print(f"\nTraining complete. Best Validation Accuracy: {best_val_acc:.2f}%")
 
         #Load the best model before testing
-        model.load_state_dict(torch.load(f"best_model_{args.model}-{args.epochs}.pth"))
+        model.load_state_dict(torch.load(f"best_model_{args.model}_{args.epochs}.pth"))
         test(model, device, testloader, criterion)
         print("-"*50 + "<<<")
 
