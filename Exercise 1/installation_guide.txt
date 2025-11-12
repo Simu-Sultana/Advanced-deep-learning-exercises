@@ -3,21 +3,16 @@ pip install einops
 
 r18:
 
-Example: python ex1_main.py --momentum 0.8
-To train and save model: python ex1_main.py --save-model
-python ex1_main.py --model r18 --epochs 50 --save-model --batch-size 128 --lr 0.001 --optimizer AdamW --weight-decay 1e-4 --scheduler cosine
-To test: python ex1_main.py --test --model r18 --epoch 100
+To train: python ex1_main.py --model r18 --epochs 40 --save-model --batch-size 64 --lr 0.001 --optimizer AdamW --weight-decay 1e-4 --scheduler cosine
+To test: python ex1_main.py --test --model r18
 
 ViT:
 
-To train: python ex1_main.py --model vit --save-model --momentum 0.8 --optimizer adamw --epochs 20
-To train: python ex1_main.py --model vit --save-model --epochs 50
-python ex1_main.py --model vit --epochs 50 --save-model --batch-size 128 --lr 0.001 --optimizer AdamW --weight-decay 1e-4 --scheduler cosine
-To test: python ex1_main.py --test --model vit --epoch 100
+To train: python ex1_main.py --model vit --epochs 100 --save-model --batch-size 64 --optimizer AdamW --lr 3e-4 --weight-decay 1e-4 --scheduler cosine
+To test: python ex1_main.py --test --model vit
+
 
 CrossViT:
 
-To train: python ex1_main.py --model cvit --save-model --momentum 0.8 --optimizer adamw --epochs 20
-To train: python ex1_main.py --model cvit --save-model --epochs 50
-python ex1_main.py --model cvit --epochs 100 --save-model --batch-size 64 --lr 1e-4 --optimizer AdamW --weight-decay 5e-4 --scheduler cosine
-To test: python ex1_main.py --test --model cvit --epoch 100
+To train: python ex1_main.py --model cvit --epochs 100 --save-model --batch-size 64 --optimizer AdamW --lr 3e-4 --weight-decay 1e-4 --scheduler cosine
+To test: python ex1_main.py --test --model cvit

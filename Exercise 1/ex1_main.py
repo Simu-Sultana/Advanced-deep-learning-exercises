@@ -168,7 +168,7 @@ def run(args):
     if args.test:
         print(">>>" + "-"*50)
         print("Running in test mode...")
-        model.load_state_dict(torch.load(f"best_model_{args.model}_{args.epochs}.pth"))
+        model.load_state_dict(torch.load(f"./best_models/best_model_{args.model}.pth"))
         test(model, device, testloader, criterion)
         print("-"*50 + "<<<")
         return
@@ -184,7 +184,7 @@ def run(args):
 
             if val_acc > best_val_acc:
                 best_val_acc = val_acc
-                torch.save(model.state_dict(), f"best_model_{args.model}_{args.epochs}.pth")
+                torch.save(model.state_dict(), f"./best_models/best_model_{args.model}.pth")
                 print(f"Saved new best model with val acc: {val_acc:.2f}%")
 
             if scheduler is not None:
@@ -193,7 +193,7 @@ def run(args):
         print(f"\nTraining complete. Best Validation Accuracy: {best_val_acc:.2f}%")
 
         #Load the best model before testing
-        model.load_state_dict(torch.load(f"best_model_{args.model}_{args.epochs}.pth"))
+        model.load_state_dict(torch.load(f"./best_models/best_model_{args.model}.pth"))
         test(model, device, testloader, criterion)
         print("-"*50 + "<<<")
 
