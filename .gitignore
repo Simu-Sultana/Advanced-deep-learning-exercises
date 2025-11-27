@@ -20,3 +20,9 @@
 !Exercise\ 1/best_models/best_model_r18.pth
 !Exercise\ 1/best_models/best_model_vit.pth
 !Exercise\ 1/Submission_ex_01.zip
+
+# unignore the Exercise_2 directory itself
+!Exercise_2/
+
+# unignore everything inside that directory (recursive)
+!Exercise_2/**
