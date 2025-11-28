@@ -12,19 +12,19 @@ from ex02_helpers import *
 # which is based on
 # Phil Wang (lucidrains): https://github.com/lucidrains/denoising-diffusion-pytorch (last access: 23.05.2023)
 
-class SinusoidalPositionEmbeddings(nn.Module):
-    def __init__(self, dim):
+class SinusoidalPositionEmbeddings(nn.Module): # converts a scalar timestep t (one per batch element) into a fixed-length vector of length dim using sine and cosine functions at different frequencies.
+    def __init__(self, dim): # dim is the dimension of the output embedding
         super().__init__()
         self.dim = dim
 
-    def forward(self, time):
+    def forward(self, time): # for each image in the batch we have a corresponding timestep, input shape: (batch_size,) - 1-D Tensor of scalars (integers), output shape: (batch_size, dim)
         device = time.device
-        half_dim = self.dim // 2
-        embeddings = math.log(10000) / (half_dim - 1)
-        embeddings = torch.exp(torch.arange(half_dim, device=device) * -embeddings)
-        embeddings = time[:, None] * embeddings[None, :]
-        embeddings = torch.cat((embeddings.sin(), embeddings.cos()), dim=-1)
-        return embeddings
+        half_dim = self.dim // 2 # half the output for sin and half for cos values. so we get dim/2 sin values and dim/2 cos values
+        embeddings = math.log(10000) / (half_dim - 1) # a scaling constant for frequencies.
+        embeddings = torch.exp(torch.arange(half_dim, device=device) * -embeddings) # generates the frequencies at which the sine/cosine will operate.
+        embeddings = time[:, None] * embeddings[None, :] # for each timestep in the batch, multiply it with all the frequencies to get a (batch_size, half_dim) tensor
+        embeddings = torch.cat((embeddings.sin(), embeddings.cos()), dim=-1) # apply sin to first half and cos to second half, concatenate along last dimension to get (batch_size, dim)
+        return embeddings # returns half sine waves and half cosine waves for each timestep
 
 
 class WeightStandardizedConv2d(nn.Conv2d):
@@ -36,10 +36,10 @@ class WeightStandardizedConv2d(nn.Conv2d):
     def forward(self, x):
         eps = 1e-5 if x.dtype == torch.float32 else 1e-3
 
-        weight = self.weight
-        mean = reduce(weight, "o ... -> o 1 1 1", "mean")
-        var = reduce(weight, "o ... -> o 1 1 1", partial(torch.var, unbiased=False))
-        normalized_weight = (weight - mean) * (var + eps).rsqrt()
+        weight = self.weight # shape (out_channels, in_channels, kernel_height, kernel_width), out_channels is number of filters, in_channels is number of input channels
+        mean = reduce(weight, "o ... -> o 1 1 1", "mean") # compute mean of each kernel across all its in_channels and spatial positions 
+        var = reduce(weight, "o ... -> o 1 1 1", partial(torch.var, unbiased=False)) # compute variance of each kernel (per output channel)
+        normalized_weight = (weight - mean) * (var + eps).rsqrt() # standardize each kernel: (weight - mean) / sqrt(var + eps)
 
         return F.conv2d(
             x,
@@ -56,18 +56,18 @@ class Block(nn.Module):
     def __init__(self, dim, dim_out, groups=8):
         super().__init__()
         self.proj = WeightStandardizedConv2d(dim, dim_out, 3, padding=1)
-        self.norm = nn.GroupNorm(groups, dim_out)
-        self.act = nn.SiLU()
-
+        self.norm = nn.GroupNorm(groups, dim_out) # normalise across groups of channels, each group has dim_out/groups channels
+        self.act = nn.SiLU() # Sigmoid Linear Unit
+    #FiLM = Feature-wise Linear Modulation
     # Note: This implements FiLM conditioning, see https://distill.pub/2018/feature-wise-transformations/ and
     # http://arxiv.org/pdf/1709.07871.pdf
     def forward(self, x, scale_shift=None):
-        x = self.proj(x)
+        x = self.proj(x) # after projection (B, dim_out, H, W), applies a convolution to change the number of channels from dim to dim_out, dim_out is number of output channels or filters
         x = self.norm(x)
-
-        if exists(scale_shift):
-            scale, shift = scale_shift
-            x = x * (scale + 1) + shift
+        '''In DDPMs (and most diffusion models), scale and shift are how the model injects timestep information (and class information) into the feature maps.'''
+        if exists(scale_shift): # Adjust the features by scaling and shifting them.
+            scale, shift = scale_shift # The timestep embedding tells the block “behave differently depending on time step.” or class embedding tells the block "behave differently depending on class."
+            x = x * (scale + 1) + shift # size of scale and shift is (B, dim_out, 1, 1), broadcasting happens over spatial dimensions
 
         x = self.act(x)
         return x
@@ -76,33 +76,33 @@ class Block(nn.Module):
 class ResnetBlock(nn.Module):
     """https://arxiv.org/abs/1512.03385"""
 
-    def __init__(self, dim, dim_out, *, time_emb_dim=None, classes_emb_dim=None, groups=8):
+    def __init__(self, dim, dim_out, *, time_emb_dim=None, classes_emb_dim=None, groups=8): # dim_out is the number of output channels or filters || time_emb_dim: dimension of the time embedding vector, classes_emb_dim: dimension of the class embedding vector
         super().__init__()
-        full_emb_dim = int(default(time_emb_dim, 0)) + int(default(classes_emb_dim, 0))
-        self.mlp = nn.Sequential(
+        full_emb_dim = int(default(time_emb_dim, 0)) + int(default(classes_emb_dim, 0)) # total dimension of the conditioning embeddings = time embedding + class embedding
+        self.mlp = nn.Sequential( # if we have either time or class embedding, we create an MLP to process them into scale and shift parameters
             nn.SiLU(),
             nn.Linear(full_emb_dim, dim_out * 2)
-        ) if exists(time_emb_dim) or exists(classes_emb_dim) else None
+        ) if exists(time_emb_dim) or exists(classes_emb_dim) else None # input dimension is full_emb_dim, output dimension is dim_out * 2 (half is for scale, half for shift) || input: (B, full_emb_dim) -> output: (B, dim_out * 2)
 
-        self.block1 = Block(dim, dim_out, groups=groups)
-        self.block2 = Block(dim_out, dim_out, groups=groups)
-        self.res_conv = nn.Conv2d(dim, dim_out, 1) if dim != dim_out else nn.Identity()
+        self.block1 = Block(dim, dim_out, groups=groups) # first convolutional block
+        self.block2 = Block(dim_out, dim_out, groups=groups) # second convolutional block
+        self.res_conv = nn.Conv2d(dim, dim_out, 1) if dim != dim_out else nn.Identity() # each pixel is a linear combination of the n input channels
 
     def forward(self, x, time_emb=None, class_emb=None):
 
         scale_shift = None
         if exists(self.mlp) and (exists(time_emb) or exists(class_emb)):
-            cond_emb = tuple(filter(exists, (time_emb, class_emb)))
-            cond_emb = torch.cat(cond_emb, dim=-1)
-            cond_emb = self.mlp(cond_emb)
-            cond_emb = rearrange(cond_emb, 'b c -> b c 1 1')
-            scale_shift = cond_emb.chunk(2, dim=1)
+            cond_emb = tuple(filter(exists, (time_emb, class_emb))) # time_emb = [t1, t2, t3, ..., t128], class_emb = [c1, c2, c3, ..., c128]
+            cond_emb = torch.cat(cond_emb, dim=-1) # concatenate along last dimension to get (B, full_emb_dim) --> cond_emb = [t1..t128, c1..c128]  → 256 long
+            cond_emb = self.mlp(cond_emb) # pass through MLP to get (B, dim_out * 2) --> cond_emb = [s1, s2, ..., s64, sh1, sh2, ..., sh64]  → 128 long if dim_out=64
+            cond_emb = rearrange(cond_emb, 'b c -> b c 1 1') # reshape to (B, dim_out * 2, 1, 1) for broadcasting during scale and shift
+            scale_shift = cond_emb.chunk(2, dim=1) # split into scale and shift, each of shape (B, dim_out, 1, 1) - splits half-half along the channel dimension
 
         h = self.block1(x, scale_shift=scale_shift)
 
         h = self.block2(h)
 
-        return h + self.res_conv(x)
+        return h + self.res_conv(x) # residual connection, if input and output channels differ, apply 1x1 conv to match dimensions
 
 
 class Attention(nn.Module):
