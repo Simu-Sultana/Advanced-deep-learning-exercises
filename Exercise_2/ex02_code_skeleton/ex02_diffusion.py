@@ -2,31 +2,69 @@ import torch
 import torch.nn.functional as F
 from ex02_helpers import extract
 from tqdm import tqdm
+import math
 
 
 def linear_beta_schedule(beta_start, beta_end, timesteps):
     """
     standard linear beta/variance schedule as proposed in the original paper
     """
-    return torch.linspace(beta_start, beta_end, timesteps)
+    # linspace(start, end, steps) returns a 1D tensor of size steps with values linearly spaced between start and end
+    return torch.linspace(beta_start, beta_end, timesteps) # linspace creates a 1D tensor of size timesteps with values linearly spaced between beta_start and beta_end
 
 
 # TODO: Transform into task for students
-def cosine_beta_schedule(timesteps, s=0.008):
+def cosine_beta_schedule(timesteps, s=0.008): # s prevents the cosine curve from destroying the image too quickly at the beginning
     """
     cosine schedule as proposed in https://arxiv.org/abs/2102.09672
     """
     # TODO (2.3): Implement cosine beta/variance schedule as discussed in the paper mentioned above
-    pass
+
+    # Step values t = 0 ... timesteps
+    steps = timesteps + 1
+
+    # Eq. from the paper: f(t) = cos^2( ( (t/T + s) / (1 + s) ) * pi/2 )
+    t = torch.linspace(0, timesteps, steps, dtype=torch.float32)  # size = [timesteps + 1]
+
+    # Calculate alphas_bar (cumulative alpha)
+    f_t = torch.cos(((t / timesteps) + s) / (1 + s) * math.pi * 0.5) ** 2
+
+    # Normalize so that alpha_bar_0 = 1 exactly
+    alpha_bar = f_t / f_t[0] # alpha_bar has size [timesteps + 1] - [a0,a1,a2,...,a_T]
+
+    # Convert alpha_bar to betas
+    # beta_t = 1 - (alpha_bar_t / alpha_bar_{t-1})
+    betas = 1 - (alpha_bar[1:] / alpha_bar[:-1]) # alpha_bar[1:] → everything from index 1 -> [a1,a2,...,a_T], alpha_bar[:-1] → everything up to index -1 → [a0,a1,...,a_(T-1)]
+
+    # Clip for numerical stability
+    betas = torch.clip(betas, 0.0001, 0.9999) # 0.0001 <= betas <= 0.9999
+
+    return betas
+
+
 
 
 def sigmoid_beta_schedule(beta_start, beta_end, timesteps):
     """
     sigmoidal beta schedule - following a sigmoid function
+    Betas start small, increase slowly, then rapidly increase in the middle, and saturate near beta_end at late timesteps.
     """
     # TODO (2.3): Implement a sigmoidal beta schedule. Note: identify suitable limits of where you want to sample the sigmoid function.
     # Note that it saturates fairly fast for values -x << 0 << +x
-    pass
+
+    # 1. Create a range of values on which to evaluate the sigmoid.
+    # Sigmoid(x) is ~0 for x << 0 , ~1 for x >> 0.
+    # Using [-6, 6] covers the full useful range of sigmoid.
+    t = torch.linspace(-6, 6, timesteps) # sigmoid(-6) ~ 0.002 , sigmoid(6) ~ 0.998
+
+    # 2. Sigmoid curve in [0, 1]
+    sig = torch.sigmoid(t)
+
+    # 3. Scale sigmoid from [0,1] into [beta_start, beta_end]
+    betas = beta_start + (beta_end - beta_start) * sig
+
+    return betas
+    
 
 
 class Diffusion:
@@ -43,19 +81,28 @@ class Diffusion:
         self.device = device
 
         # define beta schedule
-        self.betas = get_noise_schedule(self.timesteps)
+        self.betas = get_noise_schedule(self.timesteps) # example: linear, cosine, sigmoidal
 
         # TODO (2.2): Compute the central values for the equation in the forward pass already here so you can quickly use them in the forward pass.
         # Note that the function torch.cumprod may be of help
 
         # define alphas
         # TODO
+        self.alphas = 1 - self.betas  # alphas has size [timesteps] - [a_1, a_2, ..., a_T]
+        self.alphas_bar = torch.cumprod(self.alphas, dim=0)  # ᾱ_t = ∏ α_i, i=1...t, refers to how much of the original image signal remains after t noising steps.
+
+        self.sqrt_alphas_bar = torch.sqrt(self.alphas_bar)  # sqrt(ᾱ_t) - used in the forward process ie q_sample
+        self.sqrt_one_minus_alphas_bar = torch.sqrt(1 - self.alphas_bar)  # sqrt(1 - ᾱ_t) - used in the forward process ie q_sample
 
         # calculations for diffusion q(x_t | x_{t-1}) and others
         # TODO
+        self.sqrt_recip_alphas = torch.sqrt(1.0 / self.alphas)  # sqrt(1/α_t)
+        self.sqrt_recipm1_alphas = torch.sqrt(1.0 / self.alphas - 1)  # sqrt(1/α_t - 1)
 
         # calculations for posterior q(x_{t-1} | x_t, x_0)
         # TODO
+        self.posterior_variance = self.betas * (1.0 - self.alphas_bar[:-1]) / (1.0 - self.alphas_bar[1:])  # β̃_t
+
 
     @torch.no_grad()
     def p_sample(self, model, x, t, t_index):
@@ -77,8 +124,27 @@ class Diffusion:
 
     # forward diffusion (using the nice property)
     def q_sample(self, x_zero, t, noise=None):
+        '''
+        xt = sqrt(alpha_bar_t) * x0 + sqrt(1 - alpha_bar_t) * noise, returns the noisy image at timestep t
+        x_zero: original image
+        t: timestep for each image in the batch, int tensor of shape [batch_size]
+        noise: if None, generate a new noise vector
+        '''
         # TODO (2.2): Implement the forward diffusion process using the beta-schedule defined in the constructor; if noise is None, you will need to create a new noise vector, otherwise use the provided one.
-        pass
+        if noise is None:
+            noise = torch.randn_like(x_zero) # create new noise vector, same shape as x_zero, x_zero has shape [batch_size, channels, height, width]
+        # TODO (2.2): Return the noisy image at timestep t
+
+        # shape [batch_size, 1, 1, 1]
+        sqrt_alphas_bar_t = extract(self.sqrt_alphas_bar, t, x_zero.shape).to("cuda") # extract the sqrt_alphas_bar at timestep t for each image in the batch, shape [batch_size, 1, 1, 1]
+        sqrt_one_minus_alphas_bar_t = extract( # shape [batch_size, 1, 1, 1]
+            self.sqrt_one_minus_alphas_bar, t, x_zero.shape
+        ).to("cuda")
+
+        noisy_image = sqrt_alphas_bar_t * x_zero + sqrt_one_minus_alphas_bar_t * noise
+
+        return noisy_image
+        
 
     def p_losses(self, denoise_model, x_zero, t, noise=None, loss_type="l1"):
         # TODO (2.2): compute the input to the network using the forward diffusion process and predict the noise using the model; if noise is None, you will need to create a new noise vector, otherwise use the provided one.
