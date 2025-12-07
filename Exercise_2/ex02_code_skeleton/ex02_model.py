@@ -188,7 +188,7 @@ class Unet(nn.Module):
         channels=3, # number of input channels, e.g., 3 for RGB images
         resnet_block_groups=4, # GroupNorm divides channels into groups (like 4 groups) and normalizes each group
         class_free_guidance=False,  # TODO: Incorporate in your code 
-        p_uncond=None, # probability of unconditional guidance
+        p_uncond=0.2, # probability of unconditional guidance
         num_classes=None,
     ):
         super().__init__()
@@ -233,7 +233,7 @@ class Unet(nn.Module):
                 nn.GELU(),
                 nn.Linear(class_dim, class_dim),
             )
-            self.p_uncond = p_uncond if p_uncond is not None else 0.1 # probability of dropping class conditioning during training for classifier-free guidance
+            self.p_uncond = p_uncond # probability of dropping class conditioning during training for classifier-free guidance
             # self.p_uncond = default(p_uncond, 0.1)
         else:
             self.class_emb = None  # No class embedding if not using class-free guidance
@@ -252,8 +252,8 @@ class Unet(nn.Module):
             self.downs.append(
                 nn.ModuleList(
                     [
-                        block_klass(dim_in, dim_in, time_emb_dim=time_dim, class_emb_dim=class_dim),
-                        block_klass(dim_in, dim_in, time_emb_dim=time_dim, class_emb_dim=class_dim),
+                        block_klass(dim_in, dim_in, time_emb_dim=time_dim, classes_emb_dim=class_dim),
+                        block_klass(dim_in, dim_in, time_emb_dim=time_dim, classes_emb_dim=class_dim),
                         Residual(PreNorm(dim_in, LinearAttention(dim_in))), # attention layer, PreNorm normalizes input before attention, Residual adds skip connection
                         Downsample(dim_in, dim_out) # usually halves spatial resolution and maps channels from dim_in -> dim_out
                         if not is_last
@@ -263,9 +263,9 @@ class Unet(nn.Module):
             )
 
         mid_dim = dims[-1] # the bottom-most dimension in the U-Net
-        self.mid_block1 = block_klass(mid_dim, mid_dim, time_emb_dim=time_dim, class_emb_dim=class_dim)
+        self.mid_block1 = block_klass(mid_dim, mid_dim, time_emb_dim=time_dim, classes_emb_dim=class_dim)
         self.mid_attn = Residual(PreNorm(mid_dim, Attention(mid_dim))) # unets only do full attention at the bottleneck to save computation
-        self.mid_block2 = block_klass(mid_dim, mid_dim, time_emb_dim=time_dim, class_emb_dim=class_dim)
+        self.mid_block2 = block_klass(mid_dim, mid_dim, time_emb_dim=time_dim, classes_emb_dim=class_dim)
 
         for ind, (dim_in, dim_out) in enumerate(reversed(in_out)):
             is_last = ind == (len(in_out) - 1)
@@ -273,8 +273,8 @@ class Unet(nn.Module):
             self.ups.append(
                 nn.ModuleList(
                     [
-                        block_klass(dim_out + dim_in, dim_out, time_emb_dim=time_dim, class_emb_dim=class_dim),
-                        block_klass(dim_out + dim_in, dim_out, time_emb_dim=time_dim, class_emb_dim=class_dim),
+                        block_klass(dim_out + dim_in, dim_out, time_emb_dim=time_dim, classes_emb_dim=class_dim),
+                        block_klass(dim_out + dim_in, dim_out, time_emb_dim=time_dim, classes_emb_dim=class_dim),
                         Residual(PreNorm(dim_out, LinearAttention(dim_out))),
                         Upsample(dim_out, dim_in)
                         if not is_last
@@ -285,10 +285,10 @@ class Unet(nn.Module):
 
         self.out_dim = default(out_dim, channels)
 
-        self.final_res_block = block_klass(dim * 2, dim, time_emb_dim=time_dim, class_emb_dim=class_dim)
+        self.final_res_block = block_klass(dim * 2, dim, time_emb_dim=time_dim, classes_emb_dim=class_dim)
         self.final_conv = nn.Conv2d(dim, self.out_dim, 1)
 
-    def forward(self, x, time, class_labels=None): # x: input image tensor of shape (B, C, H, W), time: tensor of timesteps of shape (B,), class_labels: tensor of class indices of shape (B,)
+    def forward(self, x, time, p_uncond = None, class_labels=None): # x: input image tensor of shape (B, C, H, W), time: tensor of timesteps of shape (B,), class_labels: tensor of class indices of shape (B,)
 
         x = self.init_conv(x) # initial conv to increase channel dimension
         r = x.clone() # residual connection from the input of the U-Net to the output
@@ -305,6 +305,8 @@ class Unet(nn.Module):
 
             labels = class_labels.to(device=device, dtype=torch.long)
             c_embd = self.class_emb(labels)  # (B, dim)
+
+            p_uncond = default(p_uncond, self.p_uncond) # either 0 or 1 during sampling and self.p_uncond during training
             # Randomly replace some class embeddings with the null token for classifier-free guidance
             if self.p_uncond > 0: # with rand the number is between 0 and 1
                 mask = torch.rand(batch_size, device=device) < float(self.p_uncond)  # (B,), With probability p_uncond -> treat it as unconditional (ignore class label).
@@ -343,4 +345,30 @@ class Unet(nn.Module):
         x = torch.cat((x, r), dim=1) # concatenate with the initial residual connection
 
         x = self.final_res_block(x, t, c) # final ResNet block
-        return self.final_conv(x) # final conv to map back to output channels
+        return self.final_conv(x) # final conv to map back to output channels, returns (B, out_dim, H, W), which is noise prediction
+
+    # used only during sampling 
+    def predict(self, x, t, guidance_factor=6.0,class_labels=None, **kwargs): # guidance_factor: scales the influence of the conditional prediction during sampling
+        '''
+        Formula:
+        guidance_weighted_noise = (1 + guidance_factor) * predicted_noise_cond - guidance_factor * predicted_noise_uncond
+        where:
+        - predicted_noise_cond: model's prediction with class conditioning
+        - predicted_noise_uncond: model's prediction without class conditioning
+        𝑔uidance_factor: controls the strength of the class conditioning during sampling
+        '''
+        batch_size = x.shape[0]
+
+        if self.class_free_guidance: # if class-free guidance is enabled
+            class_labels = default(class_labels,  torch.randint(0, self.num_classes, (10,), device=x.device)) # ensure class_labels are provided, 10 images are generated at a time during sampling
+            kwargs = {**kwargs, "class_labels": class_labels} # add class_labels to kwargs for forward method
+            predicted_noise_cond = self.forward(x, t, p_uncond = 0.,**kwargs) # get conditional prediction with class conditioning
+            # p_uncond = 0. to ensure class conditioning is used during this forward pass
+            if guidance_factor == 0:
+                return predicted_noise_cond # if no guidance, return conditional prediction directly
+            # p_uncond = 1. to ensure no class conditioning is used during this forward pass
+            predicted_noise_uncond = self.forward(x, t, p_uncond = 1., **kwargs) # get unconditional prediction without class conditioning
+            guidance_weighted_noise = (1 + guidance_factor)*predicted_noise_cond - guidance_factor*predicted_noise_uncond # combine predictions for classifier-free guidance
+            return guidance_weighted_noise # return the combined prediction
+        else:
+            return self.forward(x, t, **kwargs) # if no class-free guidance, just return the standard forward prediction
