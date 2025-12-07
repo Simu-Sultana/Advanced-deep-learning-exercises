@@ -100,27 +100,65 @@ class Diffusion:
         self.sqrt_recipm1_alphas = torch.sqrt(1.0 / self.alphas - 1)  # sqrt(1/α_t - 1)
 
         # calculations for posterior q(x_{t-1} | x_t, x_0)
-        # TODO
-        self.posterior_variance = self.betas * (1.0 - self.alphas_bar[:-1]) / (1.0 - self.alphas_bar[1:])  # β̃_t
+        # TODO # based on the DDPM paper (Ho et al., 2020), section 2, equation 7
+        # self.posterior_variance = self.betas[1:] * (1.0 - self.alphas_bar[:-1]) / (1.0 - self.alphas_bar[1:]) # β̃_t, shape [timesteps-1]
+        self.posterior_variance = self.betas
 
 
     @torch.no_grad()
     def p_sample(self, model, x, t, t_index):
+        """
+        Sample x_{t-1} from the model at timestep t.
+        model:     the noise predictor model
+        x:         the noisy image at timestep t           [B, C, H, W]
+        t:         tensor of timesteps (same for all imgs) [B]
+        t_index:   integer timestep for indexing buffers   int
+        """
         # TODO (2.2): implement the reverse diffusion process of the model for (noisy) samples x and timesteps t. Note that x and t both have a batch dimension
 
         # Equation 11 in the paper
+
+        betas_t = extract(self.betas, t, x.shape)
+        sqrt_one_minus_alphas_bar_t = extract(
+            self.sqrt_one_minus_alphas_bar, t, x.shape
+        )
+        sqrt_recip_alphas_t = extract(self.sqrt_recip_alphas, t, x.shape)
         # Use our model (noise predictor) to predict the mean
 
+        # 1. Predict the noise ε_theta(x_t, t)
+        # TODO: calling the model need to be finalised here
+        eps_theta = model.predict(x, t)  # shape: [B, C, H, W]
+    
+        # 2. Calculate the mean (μ_theta) using the predicted noise
+        model_mean = sqrt_recip_alphas_t * ( # mean = 1/sqrt(alpha_t) * (xt - beta_t/ sqrt(1 - alpha_bar_t) * eps_theta)
+                x - betas_t * eps_theta / sqrt_one_minus_alphas_bar_t
+        )
+
         # TODO (2.2): The method should return the image at timestep t-1.
-        pass
+        if t_index == 0:
+            return model_mean
+        else:
+            posterior_variance_t = betas_t # extract(self.posterior_variance, t, x.shape); but as per notes we can just use betas_t here
+            noise = torch.randn_like(x) # generate random noise
+            image_t_1 = model_mean + torch.sqrt(posterior_variance_t) * noise # mean + sqrt(variance) * noise
+            return image_t_1
+        
 
     # Algorithm 2 (including returning all images)
-    @torch.no_grad()
-    def sample(self, model, image_size, batch_size=16, channels=3):
+    @torch.no_grad() # no gradient needed for sampling
+    def sample(self, model, image_size, batch_size=16, channels=3): # default batch size 16, 3 channels for RGB images, image_size is height/width
         # TODO (2.2): Implement the full reverse diffusion loop from random noise to an image, iteratively ''reducing'' the noise in the generated image.
+        # Start from pure noise (x_T)
+        device = next(model.parameters()).device # get device of model parameters
+        image = torch.randn(batch_size, channels, image_size, image_size).to(device) # start from pure noise, sample x_T ~ N(0, I)
+        images = [image.clone()] # store all generated images
 
+        for t in tqdm(reversed(range(self.timesteps)), total=self.timesteps): # iterate from T-1 to 0
+            image = self.p_sample(model, image, torch.full((batch_size,), t, device=device, dtype=torch.long), t) # sample x_{t-1} from x_t
+            images.append(image.clone()) # store generated image at each timestep
+ 
         # TODO (2.2): Return the generated images
-        pass
+        return images # list of all generated images at each timestep, from x_T to x_0
 
     # forward diffusion (using the nice property)
     def q_sample(self, x_zero, t, noise=None):
@@ -143,18 +181,24 @@ class Diffusion:
 
         noisy_image = sqrt_alphas_bar_t * x_zero + sqrt_one_minus_alphas_bar_t * noise
 
-        return noisy_image
+        return noisy_image # noisy image at timestep t
         
 
-    def p_losses(self, denoise_model, x_zero, t, noise=None, loss_type="l1"):
+    def p_losses(self, denoise_model, x_zero, t, class_labels, noise=None, loss_type="l1"):
         # TODO (2.2): compute the input to the network using the forward diffusion process and predict the noise using the model; if noise is None, you will need to create a new noise vector, otherwise use the provided one.
+        
+        if noise is None:
+            noise = torch.randn_like(x_zero) # create new noise vector, same shape as x_zero
+
+        x_noisy = self.q_sample(x_zero=x_zero, t=t, noise=noise) # get the noisy image at timestep t
+        noise_pred = denoise_model(x_noisy, t, class_labels = class_labels) # predict the noise using the model, forward method of the Unet class is called here
 
         if loss_type == 'l1':
             # TODO (2.2): implement an L1 loss for this task
-            loss = None
+            loss = F.l1_loss(input=noise_pred, target=noise) # input: predicted noise, target: true noise
         elif loss_type == 'l2':
             # TODO (2.2): implement an L2 loss for this task
-            loss = None
+            loss = F.mse_loss(input=noise_pred, target=noise) # input: predicted noise, target: true noise
         else:
             raise NotImplementedError()
 
