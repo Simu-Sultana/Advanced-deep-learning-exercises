@@ -1,13 +1,10 @@
 from torch import nn
 from inspect import isfunction
 from einops.layers.torch import Rearrange
-import csv
-import os
 import numpy as np
 import matplotlib.pyplot as plt
-import glob
+import math
 from pathlib import Path
-
 
 def exists(x):
     return x is not None
@@ -58,51 +55,58 @@ def extract(a, t, x_shape):
     return out.reshape(batch_size, *((1,) * (len(x_shape) - 1))).to(t.device)
 
 
-def save_betas(betas: np.ndarray, out_dir: str, scheduler_name: str):
-    """
-    Save beta array as .npy and .csv for later plotting/comparison.
-    betas: 1D numpy array length T
-    out_dir: folder to store betas
-    scheduler_name: e.g. "linear", "cosine", "sigmoid"
-    """
-    os.makedirs(out_dir, exist_ok=True)
-    npy_path = os.path.join(out_dir, f"betas_{scheduler_name}.npy")
-    csv_path = os.path.join(out_dir, f"betas_{scheduler_name}.csv")
+# def save_betas(betas: np.ndarray, out_dir: str, scheduler_name: str):
+#     """
+#     Save beta array as .npy and .csv for later plotting/comparison.
+#     betas: 1D numpy array length T
+#     out_dir: folder to store betas
+#     scheduler_name: e.g. "linear", "cosine", "sigmoid"
+#     """
+#     os.makedirs(out_dir, exist_ok=True)
+#     npy_path = os.path.join(out_dir, f"betas_{scheduler_name}.npy")
+#     csv_path = os.path.join(out_dir, f"betas_{scheduler_name}.csv")
 
-    np.save(npy_path, betas)
-    # save CSV with timestep and beta
-    with open(csv_path, 'w', newline='') as f:
-        writer = csv.writer(f)
-        writer.writerow(['timestep', 'beta'])
-        for i, b in enumerate(betas):
-            writer.writerow([i, float(b)])
-    print(f"Saved betas: {npy_path} and {csv_path}")
+#     np.save(npy_path, betas)
+#     # save CSV with timestep and beta
+#     with open(csv_path, 'w', newline='') as f:
+#         writer = csv.writer(f)
+#         writer.writerow(['timestep', 'beta'])
+#         for i, b in enumerate(betas):
+#             writer.writerow([i, float(b)])
+#     print(f"Saved betas: {npy_path} and {csv_path}")
 
-def plot_saved_beta_files(out_dir: str, out_path: str = None, prefix='betas_'):
+def plot_beta_schedulers(betas: dict, out_dir :str = None,out_path: str = "beta_schedules.png"):
     """
-    Load all saved betas_{name}.npy under out_dir and plot them together.
-    Saves plot to out_path (defaults to out_dir/betas_comparison.png).
+    Plot beta schedules provided in a dict.
+    Example:
+        betas = {
+            "linear": betas_linear,
+            "cosine": betas_cosine,
+            "sigmoid": betas_sigmoid
+        }
     """
-    pattern = os.path.join(out_dir, f"{prefix}*.npy")
-    files = sorted(glob.glob(pattern))
-    if len(files) == 0:
-        print("No beta files found to plot in", out_dir)
-        return
+    if betas is None or len(betas) == 0:
+        raise ValueError("You must pass a non-empty dict of beta schedules.")
 
-    plt.figure(figsize=(8, 5))
-    for fn in files:
-        name = Path(fn).stem.replace(prefix, '')  # e.g. "linear"
-        betas = np.load(fn)
-        plt.plot(np.arange(len(betas)), betas, label=name)
+    num_plots = len(betas)
+    rows = math.ceil(num_plots / 2)
 
-    plt.xlabel("Timestep")
-    plt.ylabel("beta(t)")
-    plt.title("Saved Beta Schedulers Comparison")
-    plt.legend()
-    plt.grid(True)
-    if out_path is None:
-        out_path = os.path.join(out_dir, "betas_comparison.png")
+    plt.figure(figsize=(12, 4 * rows))
+
+    for i, (name, beta_values) in enumerate(betas.items(), start=1):
+        t = np.arange(len(beta_values))
+
+        plt.subplot(rows, 2, i)
+        plt.plot(t, beta_values)
+        plt.title(f"{name} beta schedule")
+        plt.xlabel("timestep t")
+        plt.ylabel("beta_t")
+
     plt.tight_layout()
-    plt.savefig(out_path)
+    if out_dir is not None:
+        Path(out_dir).mkdir(parents=True, exist_ok=True)
+        out_path = Path(out_dir) / out_path
+    plt.savefig(out_path, dpi=160)
     plt.close()
-    print("Saved combined beta plot to", out_path)
+
+    print(f"Saved beta schedule comparison to: {out_path}")

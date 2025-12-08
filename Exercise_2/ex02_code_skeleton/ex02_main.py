@@ -11,7 +11,7 @@ import os
 
 from ex02_model import Unet
 from ex02_diffusion import Diffusion, linear_beta_schedule, cosine_beta_schedule, sigmoid_beta_schedule
-from ex02_helpers import save_betas, plot_saved_beta_files
+from ex02_helpers import plot_beta_schedulers
 from torchvision.utils import save_image
 
 import argparse
@@ -33,7 +33,7 @@ def parse_args():
     parser.add_argument('--save_model', action='store_true', default=False, help='For Saving the current Model')
     parser.add_argument('--run_name', type=str, default="DDPM")
     parser.add_argument('--dry_run', action='store_true', default=False, help='quickly check a single pass')
-    parser.add_argument('--is_training_done', action='store_true', default=False, help='set to true if training is done for all beta schedulers')
+    parser.add_argument('--visualise_betas', action='store_true', default=False, help='set to true to visualise all beta schedulers')
     parser.add_argument('--out_dir', type=str, default='./betas', help='output directory to save betas and plots')
     parser.add_argument('--visualize_forward_and_reverse', action='store_true', default=False, help='visualize the forward and reverse diffusion process')
     parser.add_argument('--test', action='store_true', default=False, help='run in test mode')
@@ -268,8 +268,8 @@ def run(args):
         my_scheduler = lambda x: sigmoid_beta_schedule(0.0001, 0.02, x)
         betas = sigmoid_beta_schedule(0.0001, 0.02, timesteps)
 
-    betas_np = np.array(betas, dtype=float)
-    save_betas(betas_np, out_dir=args.out_dir, scheduler_name=args.scheduler)
+    # betas_np = np.array(betas, dtype=float)
+    # save_betas(betas_np, out_dir=args.out_dir, scheduler_name=args.scheduler)
 
     diffusor = Diffusion(timesteps, my_scheduler, image_size, device) # create Diffusion object with specified parameters
 
@@ -325,8 +325,14 @@ def run(args):
 
     sample_and_save_images(n_images, image_size, diffusor, model, device, save_path, reverse_transform) # generate and save the final images
 
-    if args.is_training_done: # plot betas only if training is done on all schedulers, can be done together as betas are deterministic
-        plot_saved_beta_files(args.out_dir)
+    if args.visualise_betas: # plot betas only if training is done on all schedulers, can be done together as betas are deterministic
+        betas_linear = linear_beta_schedule(0.0001, 0.02, timesteps)
+        betas_cosine = cosine_beta_schedule(timesteps)
+        betas_sigmoid = sigmoid_beta_schedule(0.0001, 0.02, timesteps)
+        betas = {'linear': betas_linear,
+                 'cosine': betas_cosine,
+                 'sigmoid': betas_sigmoid}
+        plot_beta_schedulers(betas = betas, out_dir = args.out_dir)
     
     if args.visualize_forward_and_reverse:
         visualize_forward(testloader, diffusor, device, save_path, reverse_transform, random_index=5) # visualize forward diffusion for a random sample in the batch

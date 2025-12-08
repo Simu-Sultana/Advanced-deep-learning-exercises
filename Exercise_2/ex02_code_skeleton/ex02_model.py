@@ -360,7 +360,8 @@ class Unet(nn.Module):
         batch_size = x.shape[0]
 
         if self.class_free_guidance: # if class-free guidance is enabled
-            class_labels = default(class_labels,  torch.randint(0, self.num_classes, (10,), device=x.device)) # ensure class_labels are provided, 10 images are generated at a time during sampling
+            # class_labels = default(class_labels,  torch.randint(0, self.num_classes, (10,), device=x.device)) # ensure class_labels are provided, 10 images are generated at a time during sampling
+            class_labels = default(class_labels,torch.arange(self.num_classes, device=x.device))
             kwargs = {**kwargs, "class_labels": class_labels} # add class_labels to kwargs for forward method
             predicted_noise_cond = self.forward(x, t, p_uncond = 0.,**kwargs) # get conditional prediction with class conditioning
             # p_uncond = 0. to ensure class conditioning is used during this forward pass
