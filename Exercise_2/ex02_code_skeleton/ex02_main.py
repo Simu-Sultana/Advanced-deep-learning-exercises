@@ -37,6 +37,7 @@ def parse_args():
     parser.add_argument('--out_dir', type=str, default='./betas', help='output directory to save betas and plots')
     parser.add_argument('--visualize_forward_and_reverse', action='store_true', default=False, help='visualize the forward and reverse diffusion process')
     parser.add_argument('--test', action='store_true', default=False, help='run in test mode')
+    parser.add_argument('--guidance_factor', type=float, default=2, help='guidance factor value')
 
     return parser.parse_args()
 
@@ -301,7 +302,7 @@ def run(args):
     if args.test:
         print("Starting testing...")
 
-        model.load_state_dict(torch.load(os.path.join("./best_models", f"best_model_{mode}_{args.scheduler}_{args.run_name}", "ckpt.pt")))
+        model.load_state_dict(torch.load(os.path.join("./best_models", f"best_model_{mode}_{args.scheduler}_{args.run_name}_{args.guidance_factor}", "ckpt.pt")))
         test(model, testloader, diffusor, device, args, split='test')
     else:
         print("Starting training, validation and testing...")
@@ -313,14 +314,14 @@ def run(args):
 
             if args.save_model:
                 print("Saving model...")
-                os.makedirs(os.path.join("./best_models", f"best_model_{mode}_{args.scheduler}_{args.run_name}"), exist_ok=True)
-                torch.save(model.state_dict(), os.path.join("./best_models", f"best_model_{mode}_{args.scheduler}_{args.run_name}", f"ckpt.pt"))
+                os.makedirs(os.path.join("./best_models", f"best_model_{mode}_{args.scheduler}_{args.run_name}_{args.guidance_factor}"), exist_ok=True)
+                torch.save(model.state_dict(), os.path.join("./best_models", f"best_model_{mode}_{args.scheduler}_{args.run_name}_{args.guidance_factor}", f"ckpt.pt"))
 
-        model.load_state_dict(torch.load(os.path.join("./best_models", f"best_model_{mode}_{args.scheduler}_{args.run_name}", f"ckpt.pt")))
+        model.load_state_dict(torch.load(os.path.join("./best_models", f"best_model_{mode}_{args.scheduler}_{args.run_name}_{args.guidance_factor}", f"ckpt.pt")))
         test(model, testloader, diffusor, device, args, split='test')
 
     n_images = 10 # number of images to generate
-    save_path = "./generated_images"  # TODO: Adapt to your needs
+    save_path = f"./generated_images/{args.scheduler}/{args.guidance_factor}"  # TODO: Adapt to your needs
     os.makedirs(save_path, exist_ok=True)
 
     sample_and_save_images(n_images, image_size, diffusor, model, device, save_path, reverse_transform) # generate and save the final images
