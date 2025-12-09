@@ -311,10 +311,10 @@ def run(args):
             train(model, trainloader, optimizer, diffusor, epoch, device, args) 
             test(model, valloader, diffusor, device, args, split='validation')
 
-        if args.save_model:
-            print("Saving model...")
-            os.makedirs(os.path.join("./best_models", f"best_model_{mode}_{args.scheduler}_{args.run_name}"), exist_ok=True)
-            torch.save(model.state_dict(), os.path.join("./best_models", f"best_model_{mode}_{args.scheduler}_{args.run_name}", f"ckpt.pt"))
+            if args.save_model:
+                print("Saving model...")
+                os.makedirs(os.path.join("./best_models", f"best_model_{mode}_{args.scheduler}_{args.run_name}"), exist_ok=True)
+                torch.save(model.state_dict(), os.path.join("./best_models", f"best_model_{mode}_{args.scheduler}_{args.run_name}", f"ckpt.pt"))
 
         model.load_state_dict(torch.load(os.path.join("./best_models", f"best_model_{mode}_{args.scheduler}_{args.run_name}", f"ckpt.pt")))
         test(model, testloader, diffusor, device, args, split='test')
@@ -325,7 +325,7 @@ def run(args):
 
     sample_and_save_images(n_images, image_size, diffusor, model, device, save_path, reverse_transform) # generate and save the final images
 
-    if args.visualise_betas: # plot betas only if training is done on all schedulers, can be done together as betas are deterministic
+    if args.visualise_betas: #  done together as betas are deterministic
         betas_linear = linear_beta_schedule(0.0001, 0.02, timesteps)
         betas_cosine = cosine_beta_schedule(timesteps)
         betas_sigmoid = sigmoid_beta_schedule(0.0001, 0.02, timesteps)
