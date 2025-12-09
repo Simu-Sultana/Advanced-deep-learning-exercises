@@ -302,7 +302,7 @@ def run(args):
     if args.test:
         print("Starting testing...")
 
-        model.load_state_dict(torch.load(os.path.join("./best_models", f"best_model_{mode}_{args.scheduler}_{args.run_name}_{args.guidance_factor}", "ckpt.pt")))
+        model.load_state_dict(torch.load(os.path.join("./best_models", f"best_model_{mode}_{args.scheduler}_{args.run_name}", "ckpt.pt")))
         test(model, testloader, diffusor, device, args, split='test')
     else:
         print("Starting training, validation and testing...")
@@ -314,10 +314,10 @@ def run(args):
 
             if args.save_model:
                 print("Saving model...")
-                os.makedirs(os.path.join("./best_models", f"best_model_{mode}_{args.scheduler}_{args.run_name}_{args.guidance_factor}"), exist_ok=True)
-                torch.save(model.state_dict(), os.path.join("./best_models", f"best_model_{mode}_{args.scheduler}_{args.run_name}_{args.guidance_factor}", f"ckpt.pt"))
+                os.makedirs(os.path.join("./best_models", f"best_model_{mode}_{args.scheduler}_{args.run_name}"), exist_ok=True)
+                torch.save(model.state_dict(), os.path.join("./best_models", f"best_model_{mode}_{args.scheduler}_{args.run_name}", f"ckpt.pt"))
 
-        model.load_state_dict(torch.load(os.path.join("./best_models", f"best_model_{mode}_{args.scheduler}_{args.run_name}_{args.guidance_factor}", f"ckpt.pt")))
+        model.load_state_dict(torch.load(os.path.join("./best_models", f"best_model_{mode}_{args.scheduler}_{args.run_name}", f"ckpt.pt")))
         test(model, testloader, diffusor, device, args, split='test')
 
     n_images = 10 # number of images to generate
