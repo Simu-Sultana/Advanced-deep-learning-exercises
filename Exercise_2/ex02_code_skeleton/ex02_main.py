@@ -61,7 +61,7 @@ def sample_and_save_images(n_images, image_size, diffusor, model, device, store_
     images = []
     print(f"Generating {n_images} images in {num_samples} batches of {batch_size} each...")
     for _ in range(num_samples): #  sample returns all the intermediate images from T to 0
-        images.append(diffusor.sample(model, image_size, batch_size=batch_size, channels=3)) # generate a batch of images, class_labels can be added here or inside the sample method
+        images.append(diffusor.sample(model, image_size, args.guidance_factor,batch_size=batch_size, channels=3)) # generate a batch of images, class_labels can be added here or inside the sample method
     # We randomly select the class lables inside the predict method in diffusion.py --> whic is called by p_sample --> which is called by sample method
     imgs = images[0][-1] # get the final images from the first batch
 
@@ -225,7 +225,7 @@ def visualize_sampling(n_samples, model, diffusor, image_size, store_path, rever
     channels = 3
     
     # Generate only one batch since we're animating a single image
-    samples = diffusor.sample(model, image_size, batch_size=batch_size, channels=channels)
+    samples = diffusor.sample(model, image_size, args.guidance_factor,batch_size=batch_size, channels=channels)
     timesteps = 100
     
     fig = plt.figure()

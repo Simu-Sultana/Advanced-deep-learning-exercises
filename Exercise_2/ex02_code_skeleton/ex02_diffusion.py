@@ -106,7 +106,7 @@ class Diffusion:
 
 
     @torch.no_grad()
-    def p_sample(self, model, x, t, t_index):
+    def p_sample(self, model, x, t, t_index, guidance_factor):
         """
         Sample x_{t-1} from the model at timestep t.
         model:     the noise predictor model
@@ -127,7 +127,7 @@ class Diffusion:
 
         # 1. Predict the noise ε_theta(x_t, t)
         # TODO: calling the model need to be finalised here
-        eps_theta = model.predict(x, t)  # shape: [B, C, H, W]
+        eps_theta = model.predict(x, t, guidance_factor)  # shape: [B, C, H, W]
     
         # 2. Calculate the mean (μ_theta) using the predicted noise
         model_mean = sqrt_recip_alphas_t * ( # mean = 1/sqrt(alpha_t) * (xt - beta_t/ sqrt(1 - alpha_bar_t) * eps_theta)
@@ -146,7 +146,7 @@ class Diffusion:
 
     # Algorithm 2 (including returning all images)
     @torch.no_grad() # no gradient needed for sampling
-    def sample(self, model, image_size, batch_size=16, channels=3): # default batch size 16, 3 channels for RGB images, image_size is height/width
+    def sample(self, model, image_size, guidance_factor, batch_size=16, channels=3): # default batch size 16, 3 channels for RGB images, image_size is height/width
         # TODO (2.2): Implement the full reverse diffusion loop from random noise to an image, iteratively ''reducing'' the noise in the generated image.
         # Start from pure noise (x_T)
         device = next(model.parameters()).device # get device of model parameters
@@ -154,7 +154,7 @@ class Diffusion:
         images = [image.clone()] # store all generated images
 
         for t in tqdm(reversed(range(self.timesteps)), total=self.timesteps): # iterate from T-1 to 0
-            image = self.p_sample(model, image, torch.full((batch_size,), t, device=device, dtype=torch.long), t) # sample x_{t-1} from x_t
+            image = self.p_sample(model, image, torch.full((batch_size,), t, device=device, dtype=torch.long), t, guidance_factor) # sample x_{t-1} from x_t
             images.append(image.clone()) # store generated image at each timestep
  
         # TODO (2.2): Return the generated images

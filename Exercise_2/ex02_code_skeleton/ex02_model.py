@@ -348,7 +348,7 @@ class Unet(nn.Module):
         return self.final_conv(x) # final conv to map back to output channels, returns (B, out_dim, H, W), which is noise prediction
 
     # used only during sampling 
-    def predict(self, x, t, guidance_factor=6.0,class_labels=None, **kwargs): # guidance_factor: scales the influence of the conditional prediction during sampling
+    def predict(self, x, t, guidance_factor,class_labels=None, **kwargs): # guidance_factor: scales the influence of the conditional prediction during sampling
         '''
         Formula:
         guidance_weighted_noise = (1 + guidance_factor) * predicted_noise_cond - guidance_factor * predicted_noise_uncond
