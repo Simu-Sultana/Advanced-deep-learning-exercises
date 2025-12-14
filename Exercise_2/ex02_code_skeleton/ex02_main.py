@@ -175,7 +175,7 @@ def visualize_forward(testloader, diffusor, device, store_path, reverse_transfor
     random_index: index of the sample in the batch to visualize
     """
 
-    t_list = [0, 10, 20, 50, 99] # timesteps to visualize
+    t_list = [0,10,50,100,150,199] # timesteps to visualize
 
     # ---- Get a batch ----
     with torch.no_grad():
@@ -220,13 +220,13 @@ def visualize_sampling(n_samples, model, diffusor, image_size, store_path, rever
     store_path: directory to save the visualization
     reverse_transform: function to convert tensors back to PIL images
     """
-    random_index = 5 # index of the sample in the batch to visualize
+    random_index = 7 # index of the sample in the batch to visualize
     batch_size = n_samples # number of images per batch, just use 10 images for visualization
     channels = 3
     
     # Generate only one batch since we're animating a single image
     samples = diffusor.sample(model, image_size, args.guidance_factor,batch_size=batch_size, channels=channels)
-    timesteps = 100
+    timesteps = 200
     
     fig = plt.figure()
     ims = []
@@ -281,11 +281,11 @@ def run(args):
         transforms.Lambda(lambda t: (t * 2) - 1)   # scale data to [-1, 1] to aid diffusion process
     ])
     reverse_transform = Compose([ # to convert back to PIL Image for visualization
-        Lambda(lambda t: (t.clamp(-1, 1) + 1) / 2),
+        Lambda(lambda t: (t.clamp(-1, 1) + 1) / 2), # scale back to [0, 1]
         Lambda(lambda t: t.permute(1, 2, 0)),  # CHW to HWC
-        Lambda(lambda t: t * 255.),
-        Lambda(lambda t: t.cpu().numpy().astype(np.uint8)),
-        ToPILImage(),
+        Lambda(lambda t: t * 255.), # scale to [0, 255]
+        Lambda(lambda t: t.cpu().numpy().astype(np.uint8)), # to numpy array
+        ToPILImage(), # to PIL Image
     ])
 
     dataset = datasets.CIFAR10('/proj/aimi-adl/CIFAR10/', download=True, train=True, transform=transform)
