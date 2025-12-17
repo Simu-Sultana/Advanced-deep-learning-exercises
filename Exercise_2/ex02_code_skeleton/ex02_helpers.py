@@ -1,4 +1,5 @@
 from torch import nn
+import torch
 from inspect import isfunction
 from einops.layers.torch import Rearrange
 
@@ -47,6 +48,22 @@ def Downsample(dim, dim_out=None):
 
 
 def extract(a, t, x_shape):
-    batch_size = t.shape[0]
-    out = a.gather(-1, t.cpu())
-    return out.reshape(batch_size, *((1,) * (len(x_shape) - 1))).to(t.device)
+    # batch_size = t.shape[0]
+    # out = a.gather(-1, t.cpu())
+    # return out.reshape(batch_size, *((1,) * (len(x_shape) - 1))).to(t.device)
+    if not torch.is_tensor(a):
+        a = torch.tensor(a, dtype=torch.get_default_dtype())
+
+        # ensure t is long
+    t = t.long()
+
+    # move indices to same device as a (this avoids mixed-device gather errors)
+    if t.device != a.device:
+        t = t.to(a.device)
+
+    # gather values: a is (T,), t is (B,) -> result (B,)
+    out = a.gather(0, t)
+
+    # reshape to (B, 1, 1, ..., 1) with number of trailing ones = len(x_shape) - 1
+    shape = (t.shape[0],) + (1,) * (len(x_shape) - 1)
+    return out.reshape(shape)

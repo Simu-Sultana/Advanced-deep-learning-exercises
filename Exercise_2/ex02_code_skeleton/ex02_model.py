@@ -5,6 +5,13 @@ import torch
 from torch import nn, einsum
 import torch.nn.functional as F
 from ex02_helpers import *
+# CIP PyTorch compatibility: define SiLU if missing
+if not hasattr(nn, "SiLU"):
+    class SiLU(nn.Module):
+        def forward(self, x):
+            return x * torch.sigmoid(x)
+    nn.SiLU = SiLU
+
 
 
 # Note: This code employs large parts of the following sources:
@@ -186,13 +193,17 @@ class Unet(nn.Module):
         channels=3,
         resnet_block_groups=4,
         class_free_guidance=False,  # TODO: Incorporate in your code
-        p_uncond=None,
+        p_uncond=0.2,
         num_classes=None,
     ):
         super().__init__()
 
         # determine dimensions
         self.channels = channels
+        self.p_uncond = default(p_uncond, 0.0)
+        self.class_free_guidance = bool(class_free_guidance)
+        self.num_classes = num_classes
+
         input_channels = channels   # adapted from the original source
 
         init_dim = default(init_dim, dim)
@@ -214,6 +225,14 @@ class Unet(nn.Module):
         )
 
         # TODO: Implement a class embedder for the conditional part of the classifier-free guidance & define a default
+        if exists(self.num_classes) and self.num_classes > 0: # Use same dimensionality as time embeddings by default
+            class_emb_dim = time_dim
+            self.class_emb = nn.Embedding(self.num_classes, class_emb_dim)
+            # initialize embedding weights (default init is fine); nothing else required
+        else:
+            class_emb_dim = None
+            self.class_emb = None
+        self.class_emb_dim = class_emb_dim
 
 
         # layers
@@ -228,8 +247,8 @@ class Unet(nn.Module):
             self.downs.append(
                 nn.ModuleList(
                     [
-                        block_klass(dim_in, dim_in, time_emb_dim=time_dim),
-                        block_klass(dim_in, dim_in, time_emb_dim=time_dim),
+                        block_klass(dim_in, dim_in, time_emb_dim=time_dim, classes_emb_dim=class_emb_dim),
+                        block_klass(dim_in, dim_in, time_emb_dim=time_dim, classes_emb_dim=class_emb_dim),
                         Residual(PreNorm(dim_in, LinearAttention(dim_in))),
                         Downsample(dim_in, dim_out)
                         if not is_last
@@ -239,9 +258,9 @@ class Unet(nn.Module):
             )
 
         mid_dim = dims[-1]
-        self.mid_block1 = block_klass(mid_dim, mid_dim, time_emb_dim=time_dim)
+        self.mid_block1 = block_klass(mid_dim, mid_dim, time_emb_dim=time_dim, classes_emb_dim=class_emb_dim)
         self.mid_attn = Residual(PreNorm(mid_dim, Attention(mid_dim)))
-        self.mid_block2 = block_klass(mid_dim, mid_dim, time_emb_dim=time_dim)
+        self.mid_block2 = block_klass(mid_dim, mid_dim, time_emb_dim=time_dim, classes_emb_dim=class_emb_dim)
 
         for ind, (dim_in, dim_out) in enumerate(reversed(in_out)):
             is_last = ind == (len(in_out) - 1)
@@ -249,8 +268,8 @@ class Unet(nn.Module):
             self.ups.append(
                 nn.ModuleList(
                     [
-                        block_klass(dim_out + dim_in, dim_out, time_emb_dim=time_dim),
-                        block_klass(dim_out + dim_in, dim_out, time_emb_dim=time_dim),
+                        block_klass(dim_out + dim_in, dim_out, time_emb_dim=time_dim, classes_emb_dim=class_emb_dim),
+                        block_klass(dim_out + dim_in, dim_out, time_emb_dim=time_dim, classes_emb_dim=class_emb_dim),
                         Residual(PreNorm(dim_out, LinearAttention(dim_out))),
                         Upsample(dim_out, dim_in)
                         if not is_last
@@ -261,49 +280,89 @@ class Unet(nn.Module):
 
         self.out_dim = default(out_dim, channels)
 
-        self.final_res_block = block_klass(dim * 2, dim, time_emb_dim=time_dim)
+        self.final_res_block = block_klass(dim * 2, dim, time_emb_dim=time_dim, classes_emb_dim=class_emb_dim)
         self.final_conv = nn.Conv2d(dim, self.out_dim, 1)
 
-    def forward(self, x, time):
+    def forward(self, x, time, y=None):
 
         x = self.init_conv(x)
         r = x.clone()
 
-        t = self.time_mlp(time)
+        t = self.time_mlp(time) # compute time embedding
 
         # TODO: Implement the class conditioning. Keep in mind that
         #  - for each element in the batch, the class embedding is replaced with the null token with a certain probability during training
         #  - during testing, you need to have control over whether the conditioning is applied or not
         #  - analogously to the time embedding, the class embedding is provided in every ResNet block as additional conditioning
+        # class_emb = None
+        # if exists(self.class_emb) and exists(y):
+        #     # ensure long and on same device
+        #     y = y.long().to(next(self.class_emb.parameters()).device)
+        #     class_emb = self.class_emb(y)  # (B, class_emb_dim)
+        #
+        #     # classifier-free guidance: randomly drop conditioning during training by zeroing embeddings
+        #     if self.training and (self.p_uncond is not None) and (self.p_uncond > 0.0):
+        #         # create mask of positions to drop
+        #         mask = torch.rand(y.shape[0], device=y.device) < float(self.p_uncond)
+        #         if mask.any():
+        #             class_emb = class_emb.clone()
+        #             class_emb[mask] = 0.0  # null token = zero vector
+        # else:
+        #     # either no class embedding defined or y is None: leave class_emb as None
+        #     class_emb = None
+        class_emb = None
+        class_emb = None
+        if getattr(self, "class_emb", None) is not None:
+            # If labels provided, use them
+            if y is not None:
+                y = y.long().to(self.class_emb.weight.device)
+                class_emb = self.class_emb(y)  # (B, class_emb_dim)
+
+                # classifier-free guidance: randomly drop conditioning during training by zeroing embeddings
+                if self.training and (self.p_uncond is not None) and (self.p_uncond > 0.0):
+                    mask = torch.rand(class_emb.size(0), device=class_emb.device) < float(self.p_uncond)
+                    if mask.any():
+                        class_emb = class_emb.clone()
+                        class_emb[mask] = 0.0
+            else:
+                # No labels were provided, but model has class embeddings.
+                # Provide a zero vector with correct shape/device/dtype so the conditioning MLP always sees the same width.
+                batch_size = x.shape[0]
+                emb_dim = self.class_emb.embedding_dim
+                device = next(self.parameters()).device
+                dtype = next(self.parameters()).dtype
+                class_emb = torch.zeros((batch_size, emb_dim), device=device, dtype=dtype)
+        else:
+            class_emb = None
 
 
         h = []
 
         for block1, block2, attn, downsample in self.downs:
-            x = block1(x, t)
+            x = block1(x, t, class_emb)
             h.append(x)
 
-            x = block2(x, t)
+            x = block2(x, t, class_emb)
             x = attn(x)
             h.append(x)
 
             x = downsample(x)
 
-        x = self.mid_block1(x, t)
+        x = self.mid_block1(x, t, class_emb)
         x = self.mid_attn(x)
-        x = self.mid_block2(x, t)
+        x = self.mid_block2(x, t, class_emb)
 
         for block1, block2, attn, upsample in self.ups:
             x = torch.cat((x, h.pop()), dim=1)
-            x = block1(x, t)
+            x = block1(x, t, class_emb)
 
             x = torch.cat((x, h.pop()), dim=1)
-            x = block2(x, t)
+            x = block2(x, t, class_emb)
             x = attn(x)
 
             x = upsample(x)
 
         x = torch.cat((x, r), dim=1)
 
-        x = self.final_res_block(x, t)
+        x = self.final_res_block(x, t, class_emb)
         return self.final_conv(x)
