@@ -4,6 +4,27 @@ from ex02_helpers import extract
 from tqdm import tqdm
 import math
 
+def save_sequence_as_gif(frames_list, out_path, nrow=8, duration=0.08):
+    """
+    frames_list: list of tensors (B,C,H,W) on CPU; we will grid each timestep into one image.
+    out_path: output .gif path.
+    nrow: how many images per row in the grid.
+    duration: seconds per frame
+    """
+    pil_frames = []
+    for t_idx, frame in enumerate(frames_list):
+        # frame: (B,C,H,W) tensor in [-1,1] or [0,1] depending on your pipeline
+        # convert to [0,1] if needed
+        f = frame.clone()
+        # if values in [-1,1]
+        if f.min() < -0.5:
+            f = (f + 1.0) / 2.0
+        f = f.clamp(0.0, 1.0)
+        grid = make_grid(f, nrow=nrow, normalize=False)  # (C,H,W)
+        nd = (grid.permute(1,2,0).numpy() * 255).astype('uint8')
+        pil_frames.append(nd)
+    imageio.mimsave(out_path, pil_frames, duration=duration)
+    return out_path
 
 def linear_beta_schedule(beta_start, beta_end, timesteps):
     """
@@ -44,12 +65,14 @@ def cosine_beta_schedule(timesteps, s=0.008): # s prevents the cosine curve from
 
 
 
-def sigmoid_beta_schedule(beta_start, beta_end, timesteps):
+def sigmoid_beta_schedule(beta_start, beta_end, timesteps, start=-6.0, end=6.0):
     """
     sigmoidal beta schedule - following a sigmoid function
     Betas start small, increase slowly, then rapidly increase in the middle, and saturate near beta_end at late timesteps.
     """
     # TODO (2.3): Implement a sigmoidal beta schedule. Note: identify suitable limits of where you want to sample the sigmoid function.
+    # start (float): left limit for sampling sigmoid (typical -6.0)
+    # end (float): right limit for sampling sigmoid (typical +6.0)
     # Note that it saturates fairly fast for values -x << 0 << +x
 
     # 1. Create a range of values on which to evaluate the sigmoid.
@@ -83,8 +106,12 @@ class Diffusion:
         # define beta schedule
         self.betas = get_noise_schedule(self.timesteps) # example: linear, cosine, sigmoidal
 
-        # TODO (2.2): Compute the central values for the equation in the forward pass already here so you can quickly use them in the forward pass.
-        # Note that the function torch.cumprod may be of help
+        # cumulative products (all on self.device)
+        self.alphas_cumprod = torch.cumprod(self.alphas, dim=0).to(device=self.device, dtype=self.betas.dtype)
+        self.alphas_cumprod_prev = torch.cat(
+            [torch.tensor([1.0], dtype=self.alphas_cumprod.dtype, device=self.device), self.alphas_cumprod[:-1]],
+            dim=0
+        )
 
         # define alphas
         # TODO

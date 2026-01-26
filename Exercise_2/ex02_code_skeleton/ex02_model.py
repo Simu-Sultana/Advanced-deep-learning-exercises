@@ -5,6 +5,13 @@ import torch
 from torch import nn, einsum
 import torch.nn.functional as F
 from ex02_helpers import *
+# CIP PyTorch compatibility: define SiLU if missing
+if not hasattr(nn, "SiLU"):
+    class SiLU(nn.Module):
+        def forward(self, x):
+            return x * torch.sigmoid(x)
+    nn.SiLU = SiLU
+
 
 
 # Note: This code employs large parts of the following sources:
@@ -195,6 +202,10 @@ class Unet(nn.Module):
 
         # determine dimensions
         self.channels = channels
+        self.p_uncond = default(p_uncond, 0.0)
+        self.class_free_guidance = bool(class_free_guidance)
+        self.num_classes = num_classes
+
         input_channels = channels   # adapted from the original source
 
         init_dim = default(init_dim, dim)

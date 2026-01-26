@@ -8,6 +8,7 @@ from tqdm import tqdm
 import numpy as np
 from pathlib import Path
 import os
+from torchvision import transforms as T
 
 from ex02_model import Unet
 from ex02_diffusion import Diffusion, linear_beta_schedule, cosine_beta_schedule, sigmoid_beta_schedule
@@ -349,3 +350,145 @@ if __name__ == '__main__':
     # python ex02_main.py --epochs 10 --batch_size 128 --scheduler linear --test --visualize_forward_and_reverse
     # python ex02_main.py --epochs 10 --batch_size 128 --scheduler cosine --test --visualize_forward_and_reverse --is_training_done
     run(args)
+
+    # After run: produce a small visualization sample
+    # Load the same settings as run() used
+    device = "cuda" if not args.no_cuda and torch.cuda.is_available() else "cpu"
+    channels = 3
+    image_size = 32  # match run()
+
+    # model must be recreated + loaded if you want post-hoc visualization
+    # model = Unet(dim=image_size, channels=channels, dim_mults=(1, 2, 4,)).to(device)
+    # enable classifier-free guidance by creating class embeddings and dropout p_uncond
+    if args.num_classes and args.num_classes > 0:
+        model = Unet(
+            dim=image_size,
+            channels=channels,
+            dim_mults=(1, 2, 4,),
+            num_classes=args.num_classes,
+            class_free_guidance=True,
+            p_uncond=0.2,  # 10% unconditional null token during training (typical)
+        ).to(device)
+    else:
+        model = Unet(dim=image_size, channels=channels, dim_mults=(1, 2, 4,)).to(device)
+
+    ckpt_path = os.path.join("/proj/ciptmp/un81inij/ADL/Advanced-deep-learning-exercises-2025/Exercise_2/ex02_code_skeleton/ex02_code_skeleton/models", args.run_name, "ckpt.pt")
+    if os.path.exists(ckpt_path):
+        model.load_state_dict(torch.load(ckpt_path, map_location=device))
+        print("Loaded checkpoint", ckpt_path)
+
+    # my_scheduler = lambda x: linear_beta_schedule(0.0001, 0.02, x)
+    my_scheduler = lambda x: cosine_beta_schedule(x)
+    diffusor = Diffusion(args.timesteps, my_scheduler, image_size, device)
+
+    #####
+    # -------------------------
+    # VISUALIZE FORWARD + REVERSE (GIF + PNG frames)
+    # -------------------------
+    # small helper transforms (same as your reverse_transform inside run)
+    from torchvision import transforms as T
+
+    reverse_transform_single = Compose([
+        Lambda(lambda t: (t.clamp(-1, 1) + 1) / 2),  # [-1,1] -> [0,1]
+        Lambda(lambda t: t.permute(1, 2, 0)),  # CHW -> HWC
+        Lambda(lambda t: (t * 255.).numpy().astype(np.uint8)),
+        ToPILImage(),
+    ])
+
+
+    def tensor_batch_to_grid_pil(batch_tensor, nrow=None):
+        """
+        batch_tensor: (B,C,H,W) CPU tensor in [-1,1] or [0,1].
+        returns: PIL Image of the grid.
+        """
+        # ensure [0,1]
+        b = batch_tensor.clone()
+        if b.min() < -0.5:
+            b = (b + 1.0) / 2.0
+        b = b.clamp(0.0, 1.0)
+        if nrow is None:
+            nrow = int(math.sqrt(b.shape[0]))
+            if nrow * nrow < b.shape[0]:
+                nrow += 1
+        grid = make_grid(b, nrow=nrow, normalize=False)  # (C,H,W)
+        # convert grid (C,H,W) to PIL via ToPILImage
+        pil = T.ToPILImage()(grid)
+        return pil
+
+
+    # ----- 1) Reverse / generation GIF -----
+    # parameters
+    n_images = 16
+    gen_class = 3  # or None for unconditional
+    guidance = args.guidance_factor  # e.g. 3.0 for CFG
+
+    y_tensor = None
+    if model.num_classes is not None and model.num_classes > 0 and gen_class is not None:
+        y_tensor = torch.full((n_images,), gen_class, dtype=torch.long, device=device)
+
+    print("Sampling full reverse trajectory (this can be slow)...")
+    # return_all=True to get each step
+    frames = diffusor.sample(model, image_size=image_size, batch_size=n_images, channels=channels, y=y_tensor,
+                             guidance_scale=guidance, return_all=True)
+    # frames: list of T CPU tensors (B,C,H,W)
+
+    # choose a manageable subset (e.g. 40 frames evenly spaced)
+    T_total = len(frames)
+    max_frames = 40
+    step = max(1, T_total // max_frames)
+    selected = frames[::step]
+
+    # convert to PIL frames (grid per timestep)
+    pil_frames = [tensor_batch_to_grid_pil(f, nrow=int(math.sqrt(n_images))) for f in selected]
+
+    gif_out = os.path.join(vis_dir, f"generation_class{gen_class}_g{guidance}.gif")
+    imageio.mimsave(gif_out, [np.array(p) for p in pil_frames], duration=0.08)
+    print("Saved generation GIF:", gif_out)
+
+    # optional: also save a few PNG frames
+    for idx, f in enumerate(selected):
+        if idx % max(1, len(selected) // 8) == 0:
+            p = os.path.join(vis_dir, f"gen_step_{idx * step:04d}.png")
+            tensor_batch_to_grid_pil(f, nrow=int(math.sqrt(n_images))).save(p)
+
+    # ----- 2) Forward / corruption GIF -----
+    # take a single real CIFAR image (or a batch) and corrupt with q_sample at multiple t values
+    from torchvision import datasets
+
+    try:
+        sample_img, _ = datasets.CIFAR10(root=".", train=False, download=True, transform=T.ToTensor())[0]
+    except Exception:
+        sample_img = torch.rand(3, image_size, image_size)
+
+    # expand to a batch of n_images (so grids look nice)
+    x0_batch = sample_img.unsqueeze(0).repeat(n_images, 1, 1, 1).to(device)
+
+    # use a fixed noise seed for reproducibility
+    torch.manual_seed(0)
+    noise = torch.randn_like(x0_batch)
+
+    # choose timesteps to visualize (e.g. 40 increasing t)
+    num_viz = 40
+    t_idxs = np.linspace(0, diffusor.timesteps - 1, num_viz, dtype=int)
+    forward_pils = []
+    for t_i in t_idxs:
+        t_tensor = torch.full((n_images,), t_i, dtype=torch.long, device=device)
+        xt = diffusor.q_sample(x0_batch.to(device), t_tensor, noise=noise.to(device))
+        # xt is on device, move to CPU and convert
+        forward_pils.append(tensor_batch_to_grid_pil(xt.detach().cpu(), nrow=int(math.sqrt(n_images))))
+
+    forward_gif = os.path.join(vis_dir, f"forward_corruption_frac{int(t_idxs[-1] / diffusor.timesteps * 100)}.gif")
+    imageio.mimsave(forward_gif, [np.array(p) for p in forward_pils], duration=0.08)
+    print("Saved forward corruption GIF:", forward_gif)
+    #####
+
+    # Generate and save 16 samples for visualization
+    out_path = os.path.join(vis_dir, "final_visualization.png")
+    sample_and_save_images(
+        n_images=16,
+        diffusor=diffusor,
+        model=model,
+        device=device,
+        store_path=out_path
+    )
+    print(f"Visualization saved to: {out_path}")

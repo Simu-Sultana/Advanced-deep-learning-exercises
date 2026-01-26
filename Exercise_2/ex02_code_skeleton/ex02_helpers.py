@@ -1,4 +1,5 @@
 from torch import nn
+import torch
 from inspect import isfunction
 from einops.layers.torch import Rearrange
 import numpy as np
