@@ -25,7 +25,7 @@ class SinusoidalPositionEmbeddings(nn.Module): # converts a scalar timestep t (o
         self.dim = dim
 
     def forward(self, time): # for each image in the batch we have a corresponding timestep, input shape: (batch_size,) - 1-D Tensor of scalars (integers), output shape: (batch_size, dim)
-        device = time.device
+        device = time.device # get the device (CPU or GPU) where the input tensor is located
         half_dim = self.dim // 2 # half the output for sin and half for cos values. so we get dim/2 sin values and dim/2 cos values
         embeddings = math.log(10000) / (half_dim - 1) # a scaling constant for frequencies.
         embeddings = torch.exp(torch.arange(half_dim, device=device) * -embeddings) # generates the frequencies at which the sine/cosine will operate.
@@ -117,57 +117,59 @@ class Attention(nn.Module):
         super().__init__()
         self.scale = dim_head**-0.5
         self.heads = heads
-        hidden_dim = dim_head * heads
-        self.to_qkv = nn.Conv2d(dim, hidden_dim * 3, 1, bias=False)
-        self.to_out = nn.Conv2d(hidden_dim, dim, 1)
+        hidden_dim = dim_head * heads # The combined channel size when you concatenate all heads.
+        self.to_qkv = nn.Conv2d(dim, hidden_dim * 3, 1, bias=False) # A 1×1 convolution that maps input channels dim → hidden_dim * 3. This is used to generate the queries, keys, and values for attention.
+        self.to_out = nn.Conv2d(hidden_dim, dim, 1) # A 1×1 convolution that maps the concatenated output of all heads back to the original channel dimension dim.
 
     def forward(self, x):
-        b, c, h, w = x.shape
-        qkv = self.to_qkv(x).chunk(3, dim=1)
+        b, c, h, w = x.shape # batch size, channels, height, width
+        qkv = self.to_qkv(x).chunk(3, dim=1) # Apply the 1×1 convolution to get queries, keys, and values, then split into three tensors along the channel dimension.
         q, k, v = map(
-            lambda t: rearrange(t, "b (h c) x y -> b h c (x y)", h=self.heads), qkv
-        )
-        q = q * self.scale
+            lambda t: rearrange(t, "b (h c) x y -> b h c (x y)", h=self.heads), qkv # Interpret the channel dimension as heads × channels_per_head and rearrange the spatial dimensions into a single sequence dimension.
+        ) # q, k, v each have shape (b, heads, dim_head, h*w)
+        q = q * self.scale # Scale the queries to stabilize gradients.
 
-        sim = einsum("b h d i, b h d j -> b h i j", q, k)
-        sim = sim - sim.amax(dim=-1, keepdim=True).detach()
-        attn = sim.softmax(dim=-1)
+        sim = einsum("b h d i, b h d j -> b h i j", q, k) # Compute dot-product similarity between queries and keys.
+        sim = sim - sim.amax(dim=-1, keepdim=True).detach() # for numerical stability
+        attn = sim.softmax(dim=-1) # Apply softmax to get attention weights.
 
-        out = einsum("b h i j, b h d j -> b h i d", attn, v)
-        out = rearrange(out, "b h (x y) d -> b (h d) x y", x=h, y=w)
-        return self.to_out(out)
+        out = einsum("b h i j, b h d j -> b h i d", attn, v) # Weight the values by the attention weights to get the output for each head.
+        out = rearrange(out, "b h (x y) d -> b (h d) x y", x=h, y=w) # Rearrange the output to combine heads and restore spatial dimensions.
+        return self.to_out(out) # Apply the final 1×1 convolution to map back to the original channel dimension.
 
 
 # Linear attention variant, scales linear with sequence length
 # Shen et al.: https://arxiv.org/abs/1812.01243
 # https://github.com/lucidrains/linear-attention-transformer
-class LinearAttention(nn.Module):
-    def __init__(self, dim, heads=4, dim_head=32):
+class LinearAttention(nn.Module): # linear in N (sequence length) instead of N^2
+    def __init__(self, dim, heads=4, dim_head=32): # dim: input channel dimension
         super().__init__()
         self.scale = dim_head**-0.5
         self.heads = heads
         hidden_dim = dim_head * heads
-        self.to_qkv = nn.Conv2d(dim, hidden_dim * 3, 1, bias=False)
+        self.to_qkv = nn.Conv2d(dim, hidden_dim * 3, 1, bias=False) # 1×1 convolution maps input channels dim -> 3 * hidden_dim to get query, key, value all at once
 
         self.to_out = nn.Sequential(nn.Conv2d(hidden_dim, dim, 1),
-                                    nn.GroupNorm(1, dim))
+                                    nn.GroupNorm(1, dim)) # final 1×1 convolution maps back to original channel dimension dim, followed by GroupNorm for normalization
 
     def forward(self, x):
         b, c, h, w = x.shape
-        qkv = self.to_qkv(x).chunk(3, dim=1)
-        q, k, v = map(
-            lambda t: rearrange(t, "b (h c) x y -> b h c (x y)", h=self.heads), qkv
+        qkv = self.to_qkv(x).chunk(3, dim=1) # splits into q, k, v, each (B, hidden_dim, H, W)
+        q, k, v = map( # reshape for multi-head attention, each head computes attention separately
+            lambda t: rearrange(t, "b (h c) x y -> b h c (x y)", h=self.heads), qkv # reshape each to (B, heads, dim_head, H*W)
         )
 
-        q = q.softmax(dim=-2)
-        k = k.softmax(dim=-1)
+        q = q.softmax(dim=-2) # softmax over the channel dimension of q
+        k = k.softmax(dim=-1) # softmax over the spatial dimension of k
 
         q = q * self.scale
-        context = torch.einsum("b h d n, b h e n -> b h d e", k, v)
+        # computing the attention in a linear way
+        context = torch.einsum("b h d n, b h e n -> b h d e", k, v) # (B, heads, dim_head, dim_head) -> global summary
 
-        out = torch.einsum("b h d e, b h d n -> b h e n", context, q)
-        out = rearrange(out, "b h c (x y) -> b (h c) x y", h=self.heads, x=h, y=w)
-        return self.to_out(out)
+        # Multiply context (attention) with queries to get final output
+        out = torch.einsum("b h d e, b h d n -> b h e n", context, q) # (B, heads, dim_head, H*W)
+        out = rearrange(out, "b h c (x y) -> b (h c) x y", h=self.heads, x=h, y=w) # reshape back to (B, hidden_dim, H, W)
+        return self.to_out(out) # final projection back to (B, dim, H, W)
 
 
 # Wu et al.: https://arxiv.org/abs/1803.08494
@@ -186,14 +188,14 @@ class PreNorm(nn.Module):
 class Unet(nn.Module):
     def __init__(
         self,
-        dim,
-        init_dim=None,
-        out_dim=None,
-        dim_mults=(1, 2, 4, 8),
-        channels=3,
-        resnet_block_groups=4,
-        class_free_guidance=False,  # TODO: Incorporate in your code
-        p_uncond=0.2,
+        dim, # base dimension for the model, number of channels in the first layer
+        init_dim=None, # initial dimension after the first conv layer, if None, set to dim, How many channels the first conv layer should output.
+        out_dim=None, # output dimension of the model, if None, set to number of input channels, Number of channels in the final output layer.
+        dim_mults=(1, 2, 4, 8), # how many channels to use at each level. Each value is a multiplier for the base dim. [dim, dim*2, dim*4, dim*8]
+        channels=3, # number of input channels, e.g., 3 for RGB images
+        resnet_block_groups=4, # GroupNorm divides channels into groups (like 4 groups) and normalizes each group
+        class_free_guidance=False,  # TODO: Incorporate in your code 
+        p_uncond=0.2, # probability of unconditional guidance
         num_classes=None,
     ):
         super().__init__()
@@ -207,60 +209,74 @@ class Unet(nn.Module):
         input_channels = channels   # adapted from the original source
 
         init_dim = default(init_dim, dim)
-        self.init_conv = nn.Conv2d(input_channels, init_dim, 1, padding=0)  # changed to 1 and 0 from 7,3
+        self.init_conv = nn.Conv2d(input_channels, init_dim, 1, padding=0)  # changed to 1 and 0 from 7,3 - A 1×1 convolution changes only the number of channels, without mixing spatial info.
 
-        dims = [init_dim, *map(lambda m: dim * m, dim_mults)]
-        in_out = list(zip(dims[:-1], dims[1:]))
+        dims = [init_dim, *map(lambda m: dim * m, dim_mults)] # e.g., [dim, dim*1, dim*2, dim*4, dim*8], builds a list of channel dimensions at each level of the U-Net
+        in_out = list(zip(dims[:-1], dims[1:])) # pairs of (input_dim, output_dim) for each level, e.g., [(dim, dim*1), (dim*1, dim*2), (dim*2, dim*4), (dim*4, dim*8)]
 
-        block_klass = partial(ResnetBlock, groups=resnet_block_groups)
+        block_klass = partial(ResnetBlock, groups=resnet_block_groups) # partial() pre-fills function arguments. Here, it pre-fills the 'groups' argument for ResnetBlock.
 
         # time embeddings
-        time_dim = dim * 4
-
+        time_dim = dim * 4 # dimension of the time embedding vector after processing through MLP
+        class_dim = dim * 4 # dimension of the class embedding vector after processing through MLP
+        
+         # MLP to process the sinusoidal time embeddings into a higher-dimensional space
         self.time_mlp = nn.Sequential(
-            SinusoidalPositionEmbeddings(dim),
-            nn.Linear(dim, time_dim),
+            SinusoidalPositionEmbeddings(dim), # converts scalar timestep to a vector embedding
+            nn.Linear(dim, time_dim), # linear layer to increase dimensionality
             nn.GELU(),
-            nn.Linear(time_dim, time_dim),
+            nn.Linear(time_dim, time_dim), # another linear layer to refine the embedding , final output shape: (B, time_dim)
         )
 
         # TODO: Implement a class embedder for the conditional part of the classifier-free guidance & define a default
-        if exists(self.num_classes) and self.num_classes > 0: # Use same dimensionality as time embeddings by default
-            class_emb_dim = time_dim
-            self.class_emb = nn.Embedding(self.num_classes, class_emb_dim)
-            # initialize embedding weights (default init is fine); nothing else required
+        self.class_free_guidance = class_free_guidance
+        self.num_classes = num_classes
+
+        if class_free_guidance:
+            assert num_classes is not None, "num_classes must be specified for class-free guidance"
+
+            self.null_class_emb = nn.Parameter(torch.randn(dim)) # learnable null token for no class conditioning
+
+            # self.null_index = num_classes  # Index for the null token representing no class conditioning
+            self.class_emb = nn.Embedding(num_classes, dim) # Embedding layer to convert class indices to embeddings of shape (B, dim)
+            self.class_mlp = nn.Sequential(
+                nn.Linear(dim, class_dim), # time_dim is same for class embedding as well
+                nn.GELU(),
+                nn.Linear(class_dim, class_dim),
+            )
+            self.p_uncond = p_uncond # probability of dropping class conditioning during training for classifier-free guidance
+            # self.p_uncond = default(p_uncond, 0.1)
         else:
-            class_emb_dim = None
-            self.class_emb = None
-        self.class_emb_dim = class_emb_dim
+            self.class_emb = None  # No class embedding if not using class-free guidance
+            self.class_mlp = None
 
 
         # layers
-        self.downs = nn.ModuleList([])
-        self.ups = nn.ModuleList([])
-        num_resolutions = len(in_out)
+        self.downs = nn.ModuleList([]) # list to hold downsampling layers
+        self.ups = nn.ModuleList([]) # list to hold upsampling layers
+        num_resolutions = len(in_out) # number of levels in the U-Net
 
         # TODO: Adapt all blocks accordingly such that they can accommodate a class embedding as well
-        for ind, (dim_in, dim_out) in enumerate(in_out):
-            is_last = ind >= (num_resolutions - 1)
+        for ind, (dim_in, dim_out) in enumerate(in_out): # for each level in the U-Net
+            is_last = ind >= (num_resolutions - 1) # check if it's the last level, is_last is True for the bottom-most level of the U-Net
 
             self.downs.append(
                 nn.ModuleList(
                     [
-                        block_klass(dim_in, dim_in, time_emb_dim=time_dim, classes_emb_dim=class_emb_dim),
-                        block_klass(dim_in, dim_in, time_emb_dim=time_dim, classes_emb_dim=class_emb_dim),
-                        Residual(PreNorm(dim_in, LinearAttention(dim_in))),
-                        Downsample(dim_in, dim_out)
+                        block_klass(dim_in, dim_in, time_emb_dim=time_dim, classes_emb_dim=class_dim),
+                        block_klass(dim_in, dim_in, time_emb_dim=time_dim, classes_emb_dim=class_dim),
+                        Residual(PreNorm(dim_in, LinearAttention(dim_in))), # attention layer, PreNorm normalizes input before attention, Residual adds skip connection
+                        Downsample(dim_in, dim_out) # usually halves spatial resolution and maps channels from dim_in -> dim_out
                         if not is_last
-                        else nn.Conv2d(dim_in, dim_out, 3, padding=1),
+                        else nn.Conv2d(dim_in, dim_out, 3, padding=1), # if last layer, just use a conv layer without downsampling
                     ]
                 )
             )
 
-        mid_dim = dims[-1]
-        self.mid_block1 = block_klass(mid_dim, mid_dim, time_emb_dim=time_dim, classes_emb_dim=class_emb_dim)
-        self.mid_attn = Residual(PreNorm(mid_dim, Attention(mid_dim)))
-        self.mid_block2 = block_klass(mid_dim, mid_dim, time_emb_dim=time_dim, classes_emb_dim=class_emb_dim)
+        mid_dim = dims[-1] # the bottom-most dimension in the U-Net
+        self.mid_block1 = block_klass(mid_dim, mid_dim, time_emb_dim=time_dim, classes_emb_dim=class_dim)
+        self.mid_attn = Residual(PreNorm(mid_dim, Attention(mid_dim))) # unets only do full attention at the bottleneck to save computation
+        self.mid_block2 = block_klass(mid_dim, mid_dim, time_emb_dim=time_dim, classes_emb_dim=class_dim)
 
         for ind, (dim_in, dim_out) in enumerate(reversed(in_out)):
             is_last = ind == (len(in_out) - 1)
@@ -268,8 +284,8 @@ class Unet(nn.Module):
             self.ups.append(
                 nn.ModuleList(
                     [
-                        block_klass(dim_out + dim_in, dim_out, time_emb_dim=time_dim, classes_emb_dim=class_emb_dim),
-                        block_klass(dim_out + dim_in, dim_out, time_emb_dim=time_dim, classes_emb_dim=class_emb_dim),
+                        block_klass(dim_out + dim_in, dim_out, time_emb_dim=time_dim, classes_emb_dim=class_dim),
+                        block_klass(dim_out + dim_in, dim_out, time_emb_dim=time_dim, classes_emb_dim=class_dim),
                         Residual(PreNorm(dim_out, LinearAttention(dim_out))),
                         Upsample(dim_out, dim_in)
                         if not is_last
@@ -280,89 +296,91 @@ class Unet(nn.Module):
 
         self.out_dim = default(out_dim, channels)
 
-        self.final_res_block = block_klass(dim * 2, dim, time_emb_dim=time_dim, classes_emb_dim=class_emb_dim)
+        self.final_res_block = block_klass(dim * 2, dim, time_emb_dim=time_dim, classes_emb_dim=class_dim)
         self.final_conv = nn.Conv2d(dim, self.out_dim, 1)
 
-    def forward(self, x, time, y=None):
+    def forward(self, x, time, p_uncond = None, class_labels=None): # x: input image tensor of shape (B, C, H, W), time: tensor of timesteps of shape (B,), class_labels: tensor of class indices of shape (B,)
 
-        x = self.init_conv(x)
-        r = x.clone()
+        x = self.init_conv(x) # initial conv to increase channel dimension
+        r = x.clone() # residual connection from the input of the U-Net to the output
 
-        t = self.time_mlp(time) # compute time embedding
+        t = self.time_mlp(time) # process time embeddings through MLP to get (B, time_dim), convert scalar timesteps to high-dimensional embeddings
 
         # TODO: Implement the class conditioning. Keep in mind that
         #  - for each element in the batch, the class embedding is replaced with the null token with a certain probability during training
         #  - during testing, you need to have control over whether the conditioning is applied or not
         #  - analogously to the time embedding, the class embedding is provided in every ResNet block as additional conditioning
-        # class_emb = None
-        # if exists(self.class_emb) and exists(y):
-        #     # ensure long and on same device
-        #     y = y.long().to(next(self.class_emb.parameters()).device)
-        #     class_emb = self.class_emb(y)  # (B, class_emb_dim)
-        #
-        #     # classifier-free guidance: randomly drop conditioning during training by zeroing embeddings
-        #     if self.training and (self.p_uncond is not None) and (self.p_uncond > 0.0):
-        #         # create mask of positions to drop
-        #         mask = torch.rand(y.shape[0], device=y.device) < float(self.p_uncond)
-        #         if mask.any():
-        #             class_emb = class_emb.clone()
-        #             class_emb[mask] = 0.0  # null token = zero vector
-        # else:
-        #     # either no class embedding defined or y is None: leave class_emb as None
-        #     class_emb = None
-        class_emb = None
-        class_emb = None
-        if getattr(self, "class_emb", None) is not None:
-            # If labels provided, use them
-            if y is not None:
-                y = y.long().to(self.class_emb.weight.device)
-                class_emb = self.class_emb(y)  # (B, class_emb_dim)
+        if self.class_free_guidance: # for classifier-free guidance will class labels be provided always?
+            batch_size = x.shape[0]
+            device = x.device
 
-                # classifier-free guidance: randomly drop conditioning during training by zeroing embeddings
-                if self.training and (self.p_uncond is not None) and (self.p_uncond > 0.0):
-                    mask = torch.rand(class_emb.size(0), device=class_emb.device) < float(self.p_uncond)
-                    if mask.any():
-                        class_emb = class_emb.clone()
-                        class_emb[mask] = 0.0
-            else:
-                # No labels were provided, but model has class embeddings.
-                # Provide a zero vector with correct shape/device/dtype so the conditioning MLP always sees the same width.
-                batch_size = x.shape[0]
-                emb_dim = self.class_emb.embedding_dim
-                device = next(self.parameters()).device
-                dtype = next(self.parameters()).dtype
-                class_emb = torch.zeros((batch_size, emb_dim), device=device, dtype=dtype)
+            labels = class_labels.to(device=device, dtype=torch.long)
+            c_embd = self.class_emb(labels)  # (B, dim)
+
+            p_uncond = default(p_uncond, self.p_uncond) # either 0 or 1 during sampling and self.p_uncond during training
+            # Randomly replace some class embeddings with the null token for classifier-free guidance
+            if self.p_uncond > 0: # with rand the number is between 0 and 1
+                mask = torch.rand(batch_size, device=device) < float(self.p_uncond)  # (B,), With probability p_uncond -> treat it as unconditional (ignore class label).
+                c_embd = c_embd.clone()
+                c_embd[mask] = self.null_class_emb  # Replace with null token where mask is True
+            c = self.class_mlp(c_embd)  # (B, class_dim)
         else:
-            class_emb = None
+            c = None
 
+        h = [] # list to store intermediate feature maps for skip connections
 
-        h = []
+        for block1, block2, attn, downsample in self.downs: # go through each downsampling layer
+            x = block1(x, t, c) # first ResNet block with time and class embedding
+            h.append(x) # store intermediate feature map for skip connection
 
-        for block1, block2, attn, downsample in self.downs:
-            x = block1(x, t, class_emb)
-            h.append(x)
+            x = block2(x, t, c) # second ResNet block with time and class embedding
+            x = attn(x) # linear attention layer
+            h.append(x) # store intermediate feature map for skip connection
 
-            x = block2(x, t, class_emb)
-            x = attn(x)
-            h.append(x)
+            x = downsample(x) # downsample spatially
 
-            x = downsample(x)
+        x = self.mid_block1(x, t, c) # first ResNet block at the bottleneck
+        x = self.mid_attn(x) # full attention at the bottleneck
+        x = self.mid_block2(x, t, c) # second ResNet block at the bottleneck
 
-        x = self.mid_block1(x, t, class_emb)
-        x = self.mid_attn(x)
-        x = self.mid_block2(x, t, class_emb)
+        for block1, block2, attn, upsample in self.ups: # go through each upsampling layer
+            x = torch.cat((x, h.pop()), dim=1) # Pop the most-recent saved activation from h and concatenate it with the current decoder feature x along the channel dimension.
+            x = block1(x, t, c)  # first ResNet block in the upsampling path
+            # Example: if x is (B, 64, 64, 64) and h.pop() is (B, 128, 64, 64), the result is (B, 192, 64, 64).
+            x = torch.cat((x, h.pop()), dim=1) # Pop the most-recent saved activation from h and concatenate it with the current decoder feature x along the channel dimension.
+            x = block2(x, t, c)  # second ResNet block in the upsampling path
+            x = attn(x) # linear attention layer
 
-        for block1, block2, attn, upsample in self.ups:
-            x = torch.cat((x, h.pop()), dim=1)
-            x = block1(x, t, class_emb)
+            x = upsample(x) # upsample spatially
 
-            x = torch.cat((x, h.pop()), dim=1)
-            x = block2(x, t, class_emb)
-            x = attn(x)
+        x = torch.cat((x, r), dim=1) # concatenate with the initial residual connection
 
-            x = upsample(x)
+        x = self.final_res_block(x, t, c) # final ResNet block
+        return self.final_conv(x) # final conv to map back to output channels, returns (B, out_dim, H, W), which is noise prediction
 
-        x = torch.cat((x, r), dim=1)
+    # used only during sampling 
+    def predict(self, x, t, guidance_factor,class_labels=None, **kwargs): # guidance_factor: scales the influence of the conditional prediction during sampling
+        '''
+        Formula:
+        guidance_weighted_noise = (1 + guidance_factor) * predicted_noise_cond - guidance_factor * predicted_noise_uncond
+        where:
+        - predicted_noise_cond: model's prediction with class conditioning
+        - predicted_noise_uncond: model's prediction without class conditioning
+        𝑔uidance_factor: controls the strength of the class conditioning during sampling
+        '''
+        batch_size = x.shape[0]
 
-        x = self.final_res_block(x, t, class_emb)
-        return self.final_conv(x)
+        if self.class_free_guidance: # if class-free guidance is enabled
+            # class_labels = default(class_labels,  torch.randint(0, self.num_classes, (10,), device=x.device)) # ensure class_labels are provided, 10 images are generated at a time during sampling
+            class_labels = default(class_labels,torch.arange(self.num_classes, device=x.device))
+            kwargs = {**kwargs, "class_labels": class_labels} # add class_labels to kwargs for forward method
+            predicted_noise_cond = self.forward(x, t, p_uncond = 0.,**kwargs) # get conditional prediction with class conditioning
+            # p_uncond = 0. to ensure class conditioning is used during this forward pass
+            if guidance_factor == 0:
+                return predicted_noise_cond # if no guidance, return conditional prediction directly
+            # p_uncond = 1. to ensure no class conditioning is used during this forward pass
+            predicted_noise_uncond = self.forward(x, t, p_uncond = 1., **kwargs) # get unconditional prediction without class conditioning
+            guidance_weighted_noise = (1 + guidance_factor)*predicted_noise_cond - guidance_factor*predicted_noise_uncond # combine predictions for classifier-free guidance
+            return guidance_weighted_noise # return the combined prediction
+        else:
+            return self.forward(x, t, **kwargs) # if no class-free guidance, just return the standard forward prediction
