@@ -26,3 +26,7 @@
 
 # unignore everything inside that directory (recursive)
 !Exercise_2/**
+
+!Exercise_3_submission/
+!Exercise_3_submission/**
+
